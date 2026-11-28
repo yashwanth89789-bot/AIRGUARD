@@ -1,0 +1,6 @@
+{
+  "name": "AIRGUARD AI",
+  "description": "Autonomous environmental survival intelligence platform turning urban air quality telemetry into actionable family protection, indoor defense, and lifestyle simulation.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,231 @@
+{
+  "users": [
+    {
+      "id": "usr-demo-citizen",
+      "name": "Ananya Rao",
+      "email": "citizen.demo@airguard.local",
+      "cityId": "delhi",
+      "passwordHash": "348cc1dc973bb9bd20665bdc89a3cfaa4b6f07917395f9b7765700169ff5fa9ed7032886291baaea68e8d81f7cda501c7a71c7ec3e554a6cce7b42062e1f791f",
+      "salt": "d9acfbd2e1ef0723be4dddb627497ff3",
+      "createdAtIso": "2026-11-28T13:35:18.452Z"
+    }
+  ],
+  "familyByUser": {
+    "usr-demo-citizen": [
+      {
+        "id": "fam-1",
+        "name": "Aarav",
+        "role": "Child",
+        "ageGroup": "8 yrs",
+        "respiratorySensitivity": "Elevated",
+        "outdoorWindow": "15:45 – 17:00",
+        "commuteMode": "School Bus",
+        "notes": "Outdoor sports practice; sensitive during dusty mornings."
+      },
+      {
+        "id": "fam-2",
+        "name": "Lakshmi",
+        "role": "Elderly",
+        "ageGroup": "68 yrs",
+        "respiratorySensitivity": "High",
+        "outdoorWindow": "06:30 – 07:30",
+        "commuteMode": "Neighborhood Walk",
+        "notes": "Prefers calm morning walks; avoid main arterial roads."
+      },
+      {
+        "id": "fam-3",
+        "name": "Rohan",
+        "role": "General Adult",
+        "ageGroup": "36 yrs",
+        "respiratorySensitivity": "Standard",
+        "outdoorWindow": "08:30 – 09:30",
+        "commuteMode": "Metro + Walk",
+        "notes": "Commutes from Jubilee Hills to Hitec City corridor."
+      }
+    ]
+  },
+  "adoptedByUser": {
+    "usr-demo-citizen": [
+      "rec-commute-metro"
+    ]
+  },
+  "activitiesByUser": {
+    "usr-demo-citizen": [
+      {
+        "title": "Avoided one private car trip (8 km metro/walk)",
+        "category": "Transport",
+        "co2eDeltaKg": -1.2,
+        "assumptionNote": "Estimated car (0.192 kg/km) minus Metro (0.041 kg/km) over 8 km",
+        "id": "act-b429284f",
+        "timestampIso": "2026-11-28T13:35:21.351Z"
+      },
+      {
+        "id": "act-1",
+        "title": "Replaced 14 km private car commute with Metro Rail",
+        "category": "Transport",
+        "co2eDeltaKg": -2.11,
+        "assumptionNote": "Petrol car 0.192 kg/km minus Metro 0.041 kg/km over 14 km",
+        "timestampIso": "2026-11-28T08:45:00.000Z"
+      },
+      {
+        "id": "act-2",
+        "title": "Shifted AC setpoint +2°C & used ceiling fan circulation",
+        "category": "Energy",
+        "co2eDeltaKg": -1.36,
+        "assumptionNote": "Estimated 2.0 kWh saved × 0.68 kg CO2e/kWh grid factor",
+        "timestampIso": "2026-11-28T11:20:00.000Z"
+      },
+      {
+        "id": "act-3",
+        "title": "Kitchen range hood exhaust + induction cooking session",
+        "category": "Exposure",
+        "co2eDeltaKg": -0.45,
+        "assumptionNote": "Avoided LPG combustion peak indoor NO2 and 0.45 kg CO2e",
+        "timestampIso": "2026-11-28T13:10:00.000Z"
+      },
+      {
+        "id": "act-4",
+        "title": "Baseline apartment appliance & standby load",
+        "category": "Energy",
+        "co2eDeltaKg": 2.72,
+        "assumptionNote": "4.0 kWh metered base load × 0.68 kg CO2e/kWh",
+        "timestampIso": "2026-11-28T14:00:00.000Z"
+      }
+    ]
+  },
+  "communityReports": [
+    {
+      "id": "rep-10b7e225",
+      "cityId": "delhi",
+      "neighborhood": "ITO Crossing Test Sector",
+      "lat": 28.60709833320127,
+      "lng": 77.20208427485514,
+      "category": "Construction Dust",
+      "severity": "Moderate",
+      "description": "Visible road dust from morning sweeping truck.",
+      "anonymous": true,
+      "authorLabel": "Anonymous Neighbor",
+      "upvotes": 1,
+      "createdAtIso": "2026-11-28T13:35:19.937Z",
+      "sourceType": "CITIZEN_OBSERVATION"
+    },
+    {
+      "id": "rep-1",
+      "cityId": "hyderabad",
+      "neighborhood": "Madhapur Inner Ring",
+      "lat": 17.445,
+      "lng": 78.389,
+      "category": "Construction Dust",
+      "severity": "High",
+      "description": "Uncovered excavation trucks kicking up dense PM10 plumes near metro pillar 1742.",
+      "anonymous": false,
+      "authorLabel": "Meera K.",
+      "upvotes": 19,
+      "createdAtIso": "2026-11-28T04:15:00.000Z",
+      "sourceType": "CITIZEN_OBSERVATION"
+    },
+    {
+      "id": "rep-2",
+      "cityId": "hyderabad",
+      "neighborhood": "Sanathnagar Industrial Edge",
+      "lat": 17.458,
+      "lng": 78.445,
+      "category": "Waste Burning",
+      "severity": "Moderate",
+      "description": "Early morning dry leaf & packaging smoke accumulation along service lane.",
+      "anonymous": true,
+      "authorLabel": "Anonymous Neighbor",
+      "upvotes": 14,
+      "createdAtIso": "2026-11-28T03:40:00.000Z",
+      "sourceType": "CITIZEN_OBSERVATION"
+    },
+    {
+      "id": "rep-3",
+      "cityId": "hyderabad",
+      "neighborhood": "KBR Park Perimeter",
+      "lat": 17.423,
+      "lng": 78.421,
+      "category": "Clean Corridor",
+      "severity": "Low",
+      "description": "Noticeably lower dust and steady shade breeze on the west walking loop before 08:00.",
+      "anonymous": false,
+      "authorLabel": "Karthik V.",
+      "upvotes": 27,
+      "createdAtIso": "2026-11-28T02:55:00.000Z",
+      "sourceType": "CITIZEN_OBSERVATION"
+    },
+    {
+      "id": "rep-4",
+      "cityId": "delhi",
+      "neighborhood": "Patparganj Crossing",
+      "lat": 28.636,
+      "lng": 77.295,
+      "category": "Traffic Congestion",
+      "severity": "High",
+      "description": "Diesel freight bottleneck causing thick exhaust haze at ground level.",
+      "anonymous": true,
+      "authorLabel": "Anonymous Neighbor",
+      "upvotes": 31,
+      "createdAtIso": "2026-11-28T04:10:00.000Z",
+      "sourceType": "CITIZEN_OBSERVATION"
+    },
+    {
+      "id": "rep-5",
+      "cityId": "bengaluru",
+      "neighborhood": "HSR Sector 2",
+      "lat": 12.912,
+      "lng": 77.641,
+      "category": "Clean Corridor",
+      "severity": "Low",
+      "description": "Neighborhood carpool & shaded cycle lane active cleanly this morning.",
+      "anonymous": false,
+      "authorLabel": "Divya R.",
+      "upvotes": 11,
+      "createdAtIso": "2026-11-28T03:20:00.000Z",
+      "sourceType": "CITIZEN_OBSERVATION"
+    }
+  ],
+  "campaigns": [
+    {
+      "id": "camp-1",
+      "cityId": "hyderabad",
+      "title": "Zero-Burn Leaf Composting Drive",
+      "neighborhood": "Jubilee Hills & Banjara Sector",
+      "scheduleLabel": "Sat · 07:30 – 10:00",
+      "goalSummary": "Replace neighborhood dry-waste burning with municipal mulch bins across 14 lanes.",
+      "participants": 48,
+      "joined": false
+    },
+    {
+      "id": "camp-2",
+      "cityId": "hyderabad",
+      "title": "School Zone No-Idling Pledge",
+      "neighborhood": "Hitec City & Kondapur",
+      "scheduleLabel": "Weekdays · 07:45 – 08:45",
+      "goalSummary": "Coordinate carpool drop-offs 200m from school gates to cut child NO2 exposure.",
+      "participants": 92,
+      "joined": false
+    },
+    {
+      "id": "camp-3",
+      "cityId": "delhi",
+      "title": "Dust-Suppression & Construction Audit",
+      "neighborhood": "East Delhi Ward 19",
+      "scheduleLabel": "Sun · 08:00 – 11:00",
+      "goalSummary": "Document uncovered sand/debris sites and coordinate municipal water misting.",
+      "participants": 64,
+      "joined": false
+    },
+    {
+      "id": "camp-4",
+      "cityId": "bengaluru",
+      "title": "Outer Ring Carpool & Cycle Escort",
+      "neighborhood": "Bellandur – Silk Board",
+      "scheduleLabel": "Tue & Thu · 08:15",
+      "goalSummary": "Organized commuter bike & shuttle pods replacing solo single-occupant car trips.",
+      "participants": 71,
+      "joined": false
+    }
+  ],
+  "campaignMembership": {}
+}

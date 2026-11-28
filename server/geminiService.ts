@@ -1,0 +1,326 @@
+import { GoogleGenAI, Type } from '@google/genai';
+import type {
+  CityEnvironmentalSnapshot,
+  CityVoiceBriefing,
+  FamilyMemberProfile,
+  GroundedPlaceExploration,
+  GroundingPlaceSource,
+  LifestyleRecommendation,
+} from '../src/types/airguard.ts';
+
+function getGeminiClient(): GoogleGenAI {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    const err = new Error('GEMINI_API_KEY is not configured in server secrets.');
+    (err as Error & { statusCode?: number }).statusCode = 503;
+    throw err;
+  }
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
+const briefingCache = new Map<string, { expiresAt: number; data: CityVoiceBriefing }>();
+
+export async function generateCityVoiceBriefing(
+  snapshot: CityEnvironmentalSnapshot
+): Promise<CityVoiceBriefing> {
+  const cacheKey = `${snapshot.cityId}:${snapshot.pollutants.aqi}`;
+  const cached = briefingCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data;
+  }
+
+  const ai = getGeminiClient();
+
+  const prompt = `Generate today's environmental survival briefing in the first-person voice of the city "${snapshot.cityName}, ${snapshot.country}".
+Live atmospheric telemetry:
+- US AQI: ${snapshot.pollutants.aqi}
+- PM2.5: ${snapshot.pollutants.pm25} ug/m3, PM10: ${snapshot.pollutants.pm10} ug/m3
+- NO2: ${snapshot.pollutants.no2} ug/m3, SO2: ${snapshot.pollutants.so2} ug/m3, CO: ${snapshot.pollutants.co} mg/m3, O3: ${snapshot.pollutants.o3} ug/m3
+- Weather: ${snapshot.weather.tempC}°C, ${snapshot.weather.humidityPct}% humidity, Wind ${snapshot.weather.windSpeedKmh} km/h from ${snapshot.weather.windCardinal} (${snapshot.weather.conditionLabel})
+- Known hotspots: ${snapshot.hotspots.map((h) => `${h.name} (${h.cause})`).join('; ') || 'Urban arterial corridors'}
+
+Address these 5 questions clearly, concisely, and scientifically:
+1. Greeting in the voice of the city (under 22 words).
+2. What is happening in the atmosphere right now (concise 2 sentences)?
+3. Why is it happening (wind, inversion, traffic, dust, humidity)?
+4. Who is most exposed today?
+5. What should families do today (3 short concrete actions) and which everyday choices improve the situation (3 short concrete choices)?
+Never diagnose medical conditions or claim indoor plants remove PM2.5.`;
+
+  let lastErr: unknown = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: prompt,
+        config: {
+          systemInstruction:
+            'You are AIRGUARD City Voice, an atmospheric scientist speaking calmly and concisely as the living city. Be accurate, non-alarmist, and practical.',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              greeting: { type: Type.STRING },
+              atmosphereSummary: { type: Type.STRING },
+              causeExplanation: { type: Type.STRING },
+              vulnerableGroups: { type: Type.STRING },
+              familyActionPlan: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+              everydayChoices: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+            },
+            required: [
+              'greeting',
+              'atmosphereSummary',
+              'causeExplanation',
+              'vulnerableGroups',
+              'familyActionPlan',
+              'everydayChoices',
+            ],
+          },
+        },
+      });
+
+      const rawText = (response.text ?? '{}')
+        .trim()
+        .replace(/^```json\s*/i, '')
+        .replace(/```$/i, '')
+        .trim();
+      const parsed = JSON.parse(rawText) as Omit<
+        CityVoiceBriefing,
+        'cityId' | 'cityName' | 'generatedAtIso' | 'source'
+      >;
+
+      const result: CityVoiceBriefing = {
+        cityId: snapshot.cityId,
+        cityName: snapshot.cityName,
+        generatedAtIso: new Date().toISOString(),
+        source: 'GEMINI_AI',
+        greeting: parsed.greeting,
+        atmosphereSummary: parsed.atmosphereSummary,
+        causeExplanation: parsed.causeExplanation,
+        vulnerableGroups: parsed.vulnerableGroups,
+        familyActionPlan: parsed.familyActionPlan ?? [],
+        everydayChoices: parsed.everydayChoices ?? [],
+      };
+      briefingCache.set(cacheKey, { expiresAt: Date.now() + 10 * 60 * 1000, data: result });
+      return result;
+    } catch (err) {
+      lastErr = err;
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 500));
+      }
+    }
+  }
+  throw lastErr;
+}
+
+export async function generateLifestyleRecommendations(
+  snapshot: CityEnvironmentalSnapshot,
+  familyProfiles: FamilyMemberProfile[]
+): Promise<LifestyleRecommendation[]> {
+  const ai = getGeminiClient();
+
+  const prompt = `Create 4 hyper-practical low-emission daily lifestyle changes tailored for a household in ${snapshot.cityName} today.
+Conditions: AQI ${snapshot.pollutants.aqi}, PM2.5 ${snapshot.pollutants.pm25} ug/m3, NO2 ${snapshot.pollutants.no2} ug/m3, Temp ${snapshot.weather.tempC}°C, Wind ${snapshot.weather.windSpeedKmh} km/h.
+Household members: ${familyProfiles.map((m) => `${m.role} (${m.commuteMode}, sensitivity: ${m.respiratorySensitivity})`).join(', ')}.
+
+Cover categories: Commute, Energy, Outdoor Timing, Cooking & Shopping.
+Each recommendation MUST include all 5 required dimensions:
+1. whatToChange
+2. whyItMatters
+3. environmentalImpact
+4. householdBenefit
+5. difficultyAndCost (e.g., "Low effort · Zero cost")
+And realistic estimatedCo2eKgPerMonth (number).`;
+
+  const response = await ai.models.generateContent({
+    model: 'gemini-4-hydrogen',
+    contents: prompt,
+    config: {
+      systemInstruction:
+        'You are an urban sustainability strategist. Return realistic, evidence-based household routines with honest impact estimates.',
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.ARRAY,
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            id: { type: Type.STRING },
+            category: { type: Type.STRING },
+            title: { type: Type.STRING },
+            whatToChange: { type: Type.STRING },
+            whyItMatters: { type: Type.STRING },
+            environmentalImpact: { type: Type.STRING },
+            householdBenefit: { type: Type.STRING },
+            difficultyAndCost: { type: Type.STRING },
+            estimatedCo2eKgPerMonth: { type: Type.NUMBER },
+          },
+          required: [
+            'id',
+            'category',
+            'title',
+            'whatToChange',
+            'whyItMatters',
+            'environmentalImpact',
+            'householdBenefit',
+            'difficultyAndCost',
+            'estimatedCo2eKgPerMonth',
+          ],
+        },
+      },
+    },
+  });
+
+  return JSON.parse((response.text ?? '[]').trim()) as LifestyleRecommendation[];
+}
+
+function extractMapsGroundingSources(response: {
+  candidates?: Array<{
+    groundingMetadata?: {
+      groundingChunks?: Array<{
+        maps?: {
+          uri?: string;
+          title?: string;
+          placeId?: string;
+          placeAnswerSources?: {
+            reviewSnippets?: Array<{ content?: string; text?: string } | string>;
+          };
+        };
+      }>;
+    };
+  }>;
+}): GroundingPlaceSource[] {
+  const chunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
+  const seen = new Set<string>();
+  const sources: GroundingPlaceSource[] = [];
+
+  for (const chunk of chunks) {
+    const maps = chunk.maps;
+    if (!maps?.uri) continue;
+    if (seen.has(maps.uri)) continue;
+    seen.add(maps.uri);
+
+    const snippets = (maps.placeAnswerSources?.reviewSnippets ?? [])
+      .map((s) => {
+        if (typeof s === 'string') return s;
+        return s.content || s.text || '';
+      })
+      .filter((s) => s.trim().length > 0)
+      .slice(0, 2);
+
+    sources.push({
+      title: maps.title || 'View on Google Maps',
+      uri: maps.uri,
+      placeId: maps.placeId,
+      reviewSnippets: snippets.length > 0 ? snippets : undefined,
+    });
+  }
+
+  return sources;
+}
+
+export async function askCityAssistant(params: {
+  question: string;
+  snapshot: CityEnvironmentalSnapshot;
+  familyProfiles: FamilyMemberProfile[];
+  history: Array<{ role: 'user' | 'assistant'; content: string }>;
+}): Promise<{ reply: string; groundingSources: GroundingPlaceSource[] }> {
+  const ai = getGeminiClient();
+  const { question, snapshot, familyProfiles, history } = params;
+
+  const knowledgeContext = `
+ACTIVE LOCATION TELEMETRY (${snapshot.cityName}, ${snapshot.country}, coords: ${snapshot.lat}, ${snapshot.lng}):
+- Source Mode: ${snapshot.sourceMode} (${snapshot.sourceAttribution})
+- Timestamp: ${snapshot.fetchedAtIso}
+- AQI: ${snapshot.pollutants.aqi}, PM2.5: ${snapshot.pollutants.pm25} ug/m3, PM10: ${snapshot.pollutants.pm10} ug/m3
+- NO2: ${snapshot.pollutants.no2} ug/m3, SO2: ${snapshot.pollutants.so2} ug/m3, CO: ${snapshot.pollutants.co} mg/m3, O3: ${snapshot.pollutants.o3} ug/m3
+- Weather: ${snapshot.weather.tempC}°C, RH ${snapshot.weather.humidityPct}%, Wind ${snapshot.weather.windSpeedKmh} km/h ${snapshot.weather.windCardinal} (${snapshot.weather.conditionLabel})
+- Local Hotspots: ${snapshot.hotspots.map((h) => `${h.name}: ${h.cause}`).join(' | ') || 'General urban corridors'}
+- Household Profiles: ${familyProfiles.map((m) => `${m.name} (${m.role}, ${m.respiratorySensitivity} sensitivity, commute: ${m.commuteMode})`).join('; ')}
+
+SCIENTIFIC & SAFETY GUARDRAILS:
+1. Ground every answer in the exact telemetry numbers above.
+2. When the user asks about local places, parks, transit, routes, or clinics, use the Google Maps tool grounded near (${snapshot.lat}, ${snapshot.lng}).
+3. Never claim ordinary indoor plants meaningfully remove dangerous PM2.5 concentrations.
+4. Never diagnose medical conditions or replace physician advice; use cautious, evidence-based guidance.
+5. Distinguish household carbon reductions from citywide AQI changes (never claim one person's trip change measurably drops city AQI).
+6. Keep answers structured, concise (under 200 words unless asked for detail), and immediately actionable.`;
+
+  const recentHistory = history
+    .slice(-6)
+    .map((m) => `${m.role === 'user' ? 'User' : 'AIRGUARD'}: ${m.content}`)
+    .join('\n');
+
+  const response = await ai.models.generateContent({
+    model: 'gemini-4-hydrogen',
+    contents: `${recentHistory ? `Prior context:\n${recentHistory}\n\n` : ''}User question: ${question}`,
+    config: {
+      systemInstruction: `You are AIRGUARD AI, an autonomous environmental survival intelligence combining atmospheric science, indoor air defense, family protection, and low-emission lifestyle strategy.\n${knowledgeContext}`,
+      tools: [{ googleMaps: {} }],
+      toolConfig: {
+        retrievalConfig: {
+          latLng: {
+            latitude: snapshot.lat,
+            longitude: snapshot.lng,
+          },
+        },
+      },
+    },
+  });
+
+  return {
+    reply: (response.text ?? 'Unable to generate a response right now.').trim(),
+    groundingSources: extractMapsGroundingSources(response as never),
+  };
+}
+
+export async function exploreGroundedPlaces(params: {
+  query: string;
+  snapshot: CityEnvironmentalSnapshot;
+}): Promise<GroundedPlaceExploration> {
+  const ai = getGeminiClient();
+  const { query, snapshot } = params;
+
+  const prompt = `Find relevant real-world locations in ${snapshot.cityName}, ${snapshot.country} (around latitude ${snapshot.lat}, longitude ${snapshot.lng}) for the environmental survival request: "${query}".
+Current conditions: AQI ${snapshot.pollutants.aqi}, PM2.5 ${snapshot.pollutants.pm25} ug/m3, Wind ${snapshot.weather.windSpeedKmh} km/h ${snapshot.weather.windCardinal}.
+
+Provide a concise, practical overview (3-5 bullet points or short paragraphs) explaining how these real places fit today's air quality conditions (for example: lower-exposure green breathing zones, low-emission transit hubs, or nearby medical/respiratory facilities if requested). Do not invent coordinates or place names—rely strictly on Google Maps grounding results.`;
+
+  const response = await ai.models.generateContent({
+    model: 'gemini-4-hydrogen',
+    contents: prompt,
+    config: {
+      systemInstruction:
+        'You are AIRGUARD Geospatial Intelligence. Always ground local place recommendations via Google Maps near the provided coordinates and tailor advice to current AQI and wind conditions.',
+      tools: [{ googleMaps: {} }],
+      toolConfig: {
+        retrievalConfig: {
+          latLng: {
+            latitude: snapshot.lat,
+            longitude: snapshot.lng,
+          },
+        },
+      },
+    },
+  });
+
+  return {
+    query,
+    summary: (response.text ?? 'No grounded locations found for this query.').trim(),
+    groundingSources: extractMapsGroundingSources(response as never),
+    answeredAtIso: new Date().toISOString(),
+  };
+}
+
