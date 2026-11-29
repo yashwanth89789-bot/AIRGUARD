@@ -1,17 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { ArrowRight, Home, Receipt, Shield, Users } from 'lucide-react';
-import { AIChatDrawer } from './components/AIChatDrawer';
 import { AtmosphericMap } from './components/AtmosphericMap';
-import { AuthModal } from './components/AuthModal';
-import { CarbonReceiptModal } from './components/CarbonReceiptModal';
 import { CityVoiceHero } from './components/CityVoiceHero';
-import { CommunityNetwork } from './components/CommunityNetwork';
-import { FamilyProtectionPanel } from './components/FamilyProtectionPanel';
-import { IndoorDefensePanel } from './components/IndoorDefensePanel';
-import { LifestyleReprogrammer } from './components/LifestyleReprogrammer';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PollutantTelemetryGrid } from './components/PollutantTelemetryGrid';
-import { PollutionTimeMachine } from './components/PollutionTimeMachine';
 import { TopNav, type NavTabId } from './components/TopNav';
 import { WorkspaceBar } from './components/WorkspaceBar';
 import type {
@@ -25,10 +17,67 @@ import type {
   UserAccount,
 } from './types/airguard';
 import {
+  buildBaselineCitySnapshot,
   buildFamilyGuidance,
   calculateCarbonReceipt,
   evaluateVentilationSafety,
 } from './utils/environmentalMath';
+
+const AIChatDrawer = lazy(() =>
+  import('./components/AIChatDrawer').then((m) => ({ default: m.AIChatDrawer }))
+);
+const AuthModal = lazy(() =>
+  import('./components/AuthModal').then((m) => ({ default: m.AuthModal }))
+);
+const CarbonReceiptModal = lazy(() =>
+  import('./components/CarbonReceiptModal').then((m) => ({ default: m.CarbonReceiptModal }))
+);
+const CommunityNetwork = lazy(() =>
+  import('./components/CommunityNetwork').then((m) => ({ default: m.CommunityNetwork }))
+);
+const FamilyProtectionPanel = lazy(() =>
+  import('./components/FamilyProtectionPanel').then((m) => ({ default: m.FamilyProtectionPanel }))
+);
+const IndoorDefensePanel = lazy(() =>
+  import('./components/IndoorDefensePanel').then((m) => ({ default: m.IndoorDefensePanel }))
+);
+const LifestyleReprogrammer = lazy(() =>
+  import('./components/LifestyleReprogrammer').then((m) => ({ default: m.LifestyleReprogrammer }))
+);
+const PollutionTimeMachine = lazy(() =>
+  import('./components/PollutionTimeMachine').then((m) => ({ default: m.PollutionTimeMachine }))
+);
+
+const SNAPSHOT_TTL_MS = 15 * 60 * 1000;
+const WORKSPACE_TTL_MS = 30 * 60 * 1000;
+
+function readCachedItem<T>(key: string, maxAgeMs: number): T | null {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { savedAt: number; data: T };
+    if (!parsed?.savedAt || Date.now() - parsed.savedAt > maxAgeMs) return null;
+    return parsed.data;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedItem<T>(key: string, data: T): void {
+  try {
+    window.localStorage.setItem(key, JSON.stringify({ savedAt: Date.now(), data }));
+  } catch {
+    // Ignore storage quota or private browsing errors
+  }
+}
+
+interface WorkspaceCache {
+  familyMembers?: FamilyMemberProfile[];
+  activities?: TrackedActivity[];
+  adoptedIds?: string[];
+  reports?: CommunityReport[];
+  campaigns?: CleanupCampaign[];
+}
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTabId>('command');
@@ -36,10 +85,16 @@ export default function App() {
   const [customGeo, setCustomGeo] = useState<{ lat: number; lng: number; label: string } | null>(null);
   const [geoError, setGeoError] = useState<string | null>(null);
 
-  const [snapshot, setSnapshot] = useState<CityEnvironmentalSnapshot | null>(null);
+  const [snapshot, setSnapshot] = useState<CityEnvironmentalSnapshot>(
+    () =>
+      readCachedItem<CityEnvironmentalSnapshot>('airguard_snapshot_v1_hyderabad', SNAPSHOT_TTL_MS) ??
+      buildBaselineCitySnapshot('hyderabad')
+  );
   const [isRefreshing, setIsRefreshing] = useState(false);
 
-  const [briefing, setBriefing] = useState<CityVoiceBriefing | null>(null);
+  const [briefing, setBriefing] = useState<CityVoiceBriefing | null>(() =>
+    readCachedItem<CityVoiceBriefing>('airguard_briefing_v1_hyderabad', SNAPSHOT_TTL_MS)
+  );
   const [briefingLoading, setBriefingLoading] = useState(false);
   const [briefingError, setBriefingError] = useState<string | null>(null);
 
@@ -47,11 +102,25 @@ export default function App() {
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [authOpen, setAuthOpen] = useState(false);
 
-  const [familyMembers, setFamilyMembers] = useState<FamilyMemberProfile[]>([]);
-  const [activities, setActivities] = useState<TrackedActivity[]>([]);
-  const [adoptedIds, setAdoptedIds] = useState<string[]>([]);
-  const [reports, setReports] = useState<CommunityReport[]>([]);
-  const [campaigns, setCampaigns] = useState<CleanupCampaign[]>([]);
+  const initialWorkspace = useMemo(
+    () => readCachedItem<WorkspaceCache>('airguard_workspace_v1_hyderabad', WORKSPACE_TTL_MS),
+    []
+  );
+  const [familyMembers, setFamilyMembers] = useState<FamilyMemberProfile[]>(
+    () => initialWorkspace?.familyMembers ?? []
+  );
+  const [activities, setActivities] = useState<TrackedActivity[]>(
+    () => initialWorkspace?.activities ?? []
+  );
+  const [adoptedIds, setAdoptedIds] = useState<string[]>(
+    () => initialWorkspace?.adoptedIds ?? []
+  );
+  const [reports, setReports] = useState<CommunityReport[]>(
+    () => initialWorkspace?.reports ?? []
+  );
+  const [campaigns, setCampaigns] = useState<CleanupCampaign[]>(
+    () => initialWorkspace?.campaigns ?? []
+  );
 
   const [chatOpen, setChatOpen] = useState(false);
   const [chatPrompt, setChatPrompt] = useState<string | null>(null);
@@ -86,6 +155,9 @@ export default function App() {
       if (res.ok) {
         const data = (await res.json()) as CityEnvironmentalSnapshot;
         setSnapshot(data);
+        if (!geo) {
+          writeCachedItem(`airguard_snapshot_v1_${cityId}`, data);
+        }
       }
     } finally {
       setIsRefreshing(false);
@@ -105,13 +177,15 @@ export default function App() {
       });
       const data = await res.json();
       if (!res.ok) {
-        setBriefing(null);
         setBriefingError(data.error || 'AI briefing unavailable.');
       } else {
-        setBriefing(data as CityVoiceBriefing);
+        const parsed = data as CityVoiceBriefing;
+        setBriefing(parsed);
+        if (!geo) {
+          writeCachedItem(`airguard_briefing_v1_${cityId}`, parsed);
+        }
       }
     } catch {
-      setBriefing(null);
       setBriefingError('Unable to reach AI briefing endpoint.');
     } finally {
       setBriefingLoading(false);
@@ -128,19 +202,33 @@ export default function App() {
       fetch(`/api/community?cityId=${encodeURIComponent(cityId)}`, { headers }),
     ]);
 
+    const nextCache: WorkspaceCache = {};
     if (famRes.ok) {
       const fData = await famRes.json();
-      setFamilyMembers(fData.members ?? []);
+      const members = fData.members ?? [];
+      setFamilyMembers(members);
+      nextCache.familyMembers = members;
     }
     if (recRes.ok) {
       const rData = await recRes.json();
-      setActivities(rData.activities ?? []);
-      setAdoptedIds(rData.adoptedIds ?? []);
+      const nextActivities = rData.activities ?? [];
+      const nextAdopted = rData.adoptedIds ?? [];
+      setActivities(nextActivities);
+      setAdoptedIds(nextAdopted);
+      nextCache.activities = nextActivities;
+      nextCache.adoptedIds = nextAdopted;
     }
     if (comRes.ok) {
       const cData = await comRes.json();
-      setReports(cData.reports ?? []);
-      setCampaigns(cData.campaigns ?? []);
+      const nextReports = cData.reports ?? [];
+      const nextCampaigns = cData.campaigns ?? [];
+      setReports(nextReports);
+      setCampaigns(nextCampaigns);
+      nextCache.reports = nextReports;
+      nextCache.campaigns = nextCampaigns;
+    }
+    if (!token) {
+      writeCachedItem(`airguard_workspace_v1_${cityId}`, nextCache);
     }
   }, []);
 
@@ -157,6 +245,11 @@ export default function App() {
     setCustomGeo(null);
     setGeoError(null);
     setSelectedCityId(cityId);
+    setSnapshot(
+      readCachedItem<CityEnvironmentalSnapshot>(`airguard_snapshot_v1_${cityId}`, SNAPSHOT_TTL_MS) ??
+        buildBaselineCitySnapshot(cityId)
+    );
+    setBriefing(readCachedItem<CityVoiceBriefing>(`airguard_briefing_v1_${cityId}`, SNAPSHOT_TTL_MS));
   };
 
   const handleUseGeolocation = () => {
@@ -370,6 +463,7 @@ export default function App() {
               briefing={briefing}
               briefingLoading={briefingLoading}
               briefingError={briefingError}
+              isSyncingLive={isRefreshing}
               onRefreshBriefing={() => void fetchBriefing(selectedCityId, customGeo)}
               onOpenChatWithPrompt={(prompt) => {
                 setChatPrompt(prompt);
@@ -483,40 +577,48 @@ export default function App() {
           </>
         )}
 
-        {activeTab === 'lifestyle' && snapshot && (
-          <LifestyleReprogrammer
-            snapshot={snapshot}
-            adoptedIds={adoptedIds}
-            onToggleAdopt={(id) => void handleToggleAdopt(id)}
-          />
-        )}
-
-        {activeTab === 'defense' && snapshot && (
-          <div className="space-y-10">
-            <IndoorDefensePanel snapshot={snapshot} />
-            <FamilyProtectionPanel
+        <Suspense
+          fallback={
+            <div className="rounded-xl border border-slate-800 bg-[#0F1622] p-8 text-xs text-slate-400">
+              Loading module…
+            </div>
+          }
+        >
+          {activeTab === 'lifestyle' && snapshot && (
+            <LifestyleReprogrammer
               snapshot={snapshot}
-              members={familyMembers}
-              onAddMember={handleAddFamilyMember}
-              onRemoveMember={handleRemoveFamilyMember}
+              adoptedIds={adoptedIds}
+              onToggleAdopt={(id) => void handleToggleAdopt(id)}
             />
-          </div>
-        )}
+          )}
 
-        {activeTab === 'timemachine' && snapshot && (
-          <PollutionTimeMachine snapshot={snapshot} />
-        )}
+          {activeTab === 'defense' && snapshot && (
+            <div className="space-y-10">
+              <IndoorDefensePanel snapshot={snapshot} />
+              <FamilyProtectionPanel
+                snapshot={snapshot}
+                members={familyMembers}
+                onAddMember={handleAddFamilyMember}
+                onRemoveMember={handleRemoveFamilyMember}
+              />
+            </div>
+          )}
 
-        {activeTab === 'community' && snapshot && (
-          <CommunityNetwork
-            snapshot={snapshot}
-            reports={reports}
-            campaigns={campaigns}
-            onSubmitReport={handleSubmitReport}
-            onUpvoteReport={handleUpvoteReport}
-            onToggleCampaign={handleToggleCampaign}
-          />
-        )}
+          {activeTab === 'timemachine' && snapshot && (
+            <PollutionTimeMachine snapshot={snapshot} />
+          )}
+
+          {activeTab === 'community' && snapshot && (
+            <CommunityNetwork
+              snapshot={snapshot}
+              reports={reports}
+              campaigns={campaigns}
+              onSubmitReport={handleSubmitReport}
+              onUpvoteReport={handleUpvoteReport}
+              onToggleCampaign={handleToggleCampaign}
+            />
+          )}
+        </Suspense>
       </main>
 
       <footer className="border-t border-slate-800/80 bg-[#080C12] py-5">
@@ -528,32 +630,40 @@ export default function App() {
         </div>
       </footer>
 
-      <AIChatDrawer
-        isOpen={chatOpen}
-        onClose={() => setChatOpen(false)}
-        snapshot={snapshot}
-        initialPrompt={chatPrompt}
-        onClearInitialPrompt={() => setChatPrompt(null)}
-        authToken={authToken}
-      />
+      <Suspense fallback={null}>
+        {chatOpen && (
+          <AIChatDrawer
+            isOpen={chatOpen}
+            onClose={() => setChatOpen(false)}
+            snapshot={snapshot}
+            initialPrompt={chatPrompt}
+            onClearInitialPrompt={() => setChatPrompt(null)}
+            authToken={authToken}
+          />
+        )}
 
-      <CarbonReceiptModal
-        isOpen={receiptOpen}
-        onClose={() => setReceiptOpen(false)}
-        activities={activities}
-        onAddActivity={handleAddActivity}
-      />
+        {receiptOpen && (
+          <CarbonReceiptModal
+            isOpen={receiptOpen}
+            onClose={() => setReceiptOpen(false)}
+            activities={activities}
+            onAddActivity={handleAddActivity}
+          />
+        )}
 
-      <AuthModal
-        isOpen={authOpen}
-        onClose={() => setAuthOpen(false)}
-        selectedCityId={selectedCityId}
-        onAuthSuccess={(signedUser, token) => {
-          setUser(signedUser);
-          setAuthToken(token);
-          setActionNotice(null);
-        }}
-      />
+        {authOpen && (
+          <AuthModal
+            isOpen={authOpen}
+            onClose={() => setAuthOpen(false)}
+            selectedCityId={selectedCityId}
+            onAuthSuccess={(signedUser, token) => {
+              setUser(signedUser);
+              setAuthToken(token);
+              setActionNotice(null);
+            }}
+          />
+        )}
+      </Suspense>
 
       <OfflineIndicator />
     </div>

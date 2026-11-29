@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildBaselineCitySnapshot,
   buildFamilyGuidance,
   calculateCarbonReceipt,
   calculateHepaRequirement,
@@ -105,4 +106,12 @@ test('windDegreesToCardinal maps angles cleanly', () => {
   assert.equal(windDegreesToCardinal(0), 'N');
   assert.equal(windDegreesToCardinal(90), 'E');
   assert.equal(windDegreesToCardinal(225), 'SW');
+});
+
+test('buildBaselineCitySnapshot produces deterministic instant baseline snapshot', () => {
+  const snap = buildBaselineCitySnapshot('delhi', new Date('2026-11-28T08:00:00Z'));
+  assert.equal(snap.cityId, 'delhi');
+  assert.equal(snap.sourceMode, 'CALIBRATED_BASELINE');
+  assert.ok(snap.stations.length >= 4);
+  assert.equal(snap.forecast24h.length, 12);
 });

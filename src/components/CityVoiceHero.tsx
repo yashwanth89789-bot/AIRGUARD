@@ -8,6 +8,7 @@ interface CityVoiceHeroProps {
   briefing: CityVoiceBriefing | null;
   briefingLoading: boolean;
   briefingError: string | null;
+  isSyncingLive?: boolean;
   onRefreshBriefing: () => void;
   onOpenChatWithPrompt: (prompt: string) => void;
 }
@@ -17,6 +18,7 @@ export const CityVoiceHero: React.FC<CityVoiceHeroProps> = ({
   briefing,
   briefingLoading,
   briefingError,
+  isSyncingLive = false,
   onRefreshBriefing,
   onOpenChatWithPrompt,
 }) => {
@@ -109,6 +111,12 @@ export const CityVoiceHero: React.FC<CityVoiceHeroProps> = ({
               <span>
                 {snapshot.sourceMode === 'LIVE_OPEN_METEO' ? 'Live Atmospheric Feed' : 'Calibrated Baseline'}
               </span>
+              {isSyncingLive && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-cyan-300/90">Syncing live telemetry…</span>
+                </>
+              )}
             </div>
 
             <h1

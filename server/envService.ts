@@ -15,6 +15,7 @@ interface CachedSnapshot {
 
 const CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes Redis-style TTL cache
 const envCache = new Map<string, CachedSnapshot>();
+const inFlightRequests = new Map<string, Promise<CityEnvironmentalSnapshot>>();
 
 function weatherCodeToLabel(code: number): string {
   if (code === 0) return 'Clear Sky';
@@ -67,31 +68,37 @@ export async function getCityEnvironmentalSnapshot(options: {
     return { ...cached.data, cacheHit: true };
   }
 
-  const nowIso = new Date().toISOString();
+  const existingFlight = inFlightRequests.get(cacheKey);
+  if (existingFlight) {
+    return existingFlight;
+  }
 
-  try {
-    const aqUrl = new URL('https://air-quality-api.open-meteo.com/v1/air-quality');
-    aqUrl.searchParams.set('latitude', String(lat));
-    aqUrl.searchParams.set('longitude', String(lng));
-    aqUrl.searchParams.set(
-      'current',
-      'us_aqi,pm2_5,pm10,nitrogen_dioxide,sulphur_dioxide,carbon_monoxide,ozone'
-    );
-    aqUrl.searchParams.set('hourly', 'us_aqi,pm2_5');
-    aqUrl.searchParams.set('forecast_days', '2');
+  const work = (async (): Promise<CityEnvironmentalSnapshot> => {
+    const nowIso = new Date().toISOString();
 
-    const weatherUrl = new URL('https://api.open-meteo.com/v1/forecast');
-    weatherUrl.searchParams.set('latitude', String(lat));
-    weatherUrl.searchParams.set('longitude', String(lng));
-    weatherUrl.searchParams.set(
-      'current',
-      'temperature_2m,relative_humidity_2m,wind_speed_10m,wind_direction_10m,weather_code'
-    );
+    try {
+      const aqUrl = new URL('https://air-quality-api.open-meteo.com/v1/air-quality');
+      aqUrl.searchParams.set('latitude', String(lat));
+      aqUrl.searchParams.set('longitude', String(lng));
+      aqUrl.searchParams.set(
+        'current',
+        'us_aqi,pm2_5,pm10,nitrogen_dioxide,sulphur_dioxide,carbon_monoxide,ozone'
+      );
+      aqUrl.searchParams.set('hourly', 'us_aqi,pm2_5');
+      aqUrl.searchParams.set('forecast_days', '2');
 
-    const [aqRes, weatherRes] = await Promise.all([
-      fetch(aqUrl.toString(), { signal: AbortSignal.timeout(4500) }),
-      fetch(weatherUrl.toString(), { signal: AbortSignal.timeout(4500) }),
-    ]);
+      const weatherUrl = new URL('https://api.open-meteo.com/v1/forecast');
+      weatherUrl.searchParams.set('latitude', String(lat));
+      weatherUrl.searchParams.set('longitude', String(lng));
+      weatherUrl.searchParams.set(
+        'current',
+        'temperature_2m,relative_humidity_2m,wind_speed_10m,wind_direction_10m,weather_code'
+      );
+
+      const [aqRes, weatherRes] = await Promise.all([
+        fetch(aqUrl.toString(), { signal: AbortSignal.timeout(2500) }),
+        fetch(weatherUrl.toString(), { signal: AbortSignal.timeout(2500) }),
+      ]);
 
     if (!aqRes.ok || !weatherRes.ok) {
       throw new Error(`Open-Meteo HTTP ${aqRes.status}/${weatherRes.status}`);
@@ -243,8 +250,16 @@ export async function getCityEnvironmentalSnapshot(options: {
       fetchedAtIso: nowIso,
       cacheHit: false,
     };
-    envCache.set(cacheKey, { expiresAt: Date.now() + 60 * 1000, data: fallback });
-    return fallback;
+      envCache.set(cacheKey, { expiresAt: Date.now() + 60 * 1000, data: fallback });
+      return fallback;
+    }
+  })();
+
+  inFlightRequests.set(cacheKey, work);
+  try {
+    return await work;
+  } finally {
+    inFlightRequests.delete(cacheKey);
   }
 }
 

@@ -1,4 +1,4 @@
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import type {
   CityEnvironmentalSnapshot,
   CityVoiceBriefing,
@@ -26,6 +26,7 @@ function getGeminiClient(): GoogleGenAI {
 }
 
 const briefingCache = new Map<string, { expiresAt: number; data: CityVoiceBriefing }>();
+const inFlightBriefings = new Map<string, Promise<CityVoiceBriefing>>();
 
 export async function generateCityVoiceBriefing(
   snapshot: CityEnvironmentalSnapshot
@@ -36,7 +37,13 @@ export async function generateCityVoiceBriefing(
     return cached.data;
   }
 
-  const ai = getGeminiClient();
+  const existing = inFlightBriefings.get(cacheKey);
+  if (existing) {
+    return existing;
+  }
+
+  const work = (async (): Promise<CityVoiceBriefing> => {
+    const ai = getGeminiClient();
 
   const prompt = `Generate today's environmental survival briefing in the first-person voice of the city "${snapshot.cityName}, ${snapshot.country}".
 Live atmospheric telemetry:
@@ -61,6 +68,7 @@ Never diagnose medical conditions or claim indoor plants remove PM2.5.`;
         model: 'gemini-4-hydrogen',
         contents: prompt,
         config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           systemInstruction:
             'You are AIRGUARD City Voice, an atmospheric scientist speaking calmly and concisely as the living city. Be accurate, non-alarmist, and practical.',
           responseMimeType: 'application/json',
@@ -124,6 +132,14 @@ Never diagnose medical conditions or claim indoor plants remove PM2.5.`;
     }
   }
   throw lastErr;
+  })();
+
+  inFlightBriefings.set(cacheKey, work);
+  try {
+    return await work;
+  } finally {
+    inFlightBriefings.delete(cacheKey);
+  }
 }
 
 export async function generateLifestyleRecommendations(
@@ -149,6 +165,7 @@ And realistic estimatedCo2eKgPerMonth (number).`;
     model: 'gemini-4-hydrogen',
     contents: prompt,
     config: {
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       systemInstruction:
         'You are an urban sustainability strategist. Return realistic, evidence-based household routines with honest impact estimates.',
       responseMimeType: 'application/json',
