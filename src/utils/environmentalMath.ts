@@ -1,4 +1,4 @@
-import { getCityDefinition } from '../data/cities';
+import { getCityDefinition } from '../data/cities.ts';
 import type {
   AQISeverity,
   CityEnvironmentalSnapshot,
@@ -8,7 +8,7 @@ import type {
   TimeMachineInputs,
   TimeMachineProjection,
   TrackedActivity,
-} from '../types/airguard';
+} from '../types/airguard.ts';
 
 export interface AQIClassification {
   severity: AQISeverity;

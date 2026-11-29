@@ -18,7 +18,7 @@ function getGeminiClient(): GoogleGenAI {
   return new GoogleGenAI({
     apiKey,
     httpOptions: {
-      timeout: 10000,
+      timeout: 20000,
       headers: {
         'User-Agent': 'aistudio-build',
       },
@@ -32,6 +32,7 @@ const briefingCache = new Map<string, { expiresAt: number; data: CityVoiceBriefi
 const inFlightBriefings = new Map<string, Promise<CityVoiceBriefing>>();
 const placesCache = new Map<string, { expiresAt: number; data: GroundedPlaceExploration }>();
 const inFlightPlaces = new Map<string, Promise<GroundedPlaceExploration>>();
+const reprogramCache = new Map<string, { expiresAt: number; data: LifestyleRecommendation[] }>();
 
 let primaryModelCooldownUntil = 0;
 let mapsToolCooldownUntil = 0;
@@ -57,6 +58,8 @@ function isFallbackEligibleError(err: unknown): boolean {
   const name = err instanceof Error ? err.name : '';
   return (
     isQuotaError(err) ||
+    raw.includes('404') ||
+    raw.includes('NOT_FOUND') ||
     raw.includes('503') ||
     raw.includes('UNAVAILABLE') ||
     raw.includes('high demand') ||
@@ -247,6 +250,13 @@ export async function generateLifestyleRecommendations(
   snapshot: CityEnvironmentalSnapshot,
   familyProfiles: FamilyMemberProfile[]
 ): Promise<LifestyleRecommendation[]> {
+  const familyKey = familyProfiles.map((m) => `${m.role}:${m.respiratorySensitivity}:${m.commuteMode}`).join('|');
+  const cacheKey = `${snapshot.cityId}:${familyKey}`;
+  const cached = reprogramCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data;
+  }
+
   const ai = getGeminiClient();
 
   const prompt = `Create 4 hyper-practical low-emission daily lifestyle changes tailored for a household in ${snapshot.cityName} today.
@@ -297,7 +307,11 @@ And realistic estimatedCo2eKgPerMonth (number).`;
     },
   });
 
-  return JSON.parse((response.text ?? '[]').trim()) as LifestyleRecommendation[];
+  const parsed = JSON.parse((response.text ?? '[]').trim()) as LifestyleRecommendation[];
+  if (parsed.length > 0) {
+    reprogramCache.set(cacheKey, { expiresAt: Date.now() + 15 * 60 * 1000, data: parsed });
+  }
+  return parsed;
 }
 
 function extractMapsGroundingSources(response: {

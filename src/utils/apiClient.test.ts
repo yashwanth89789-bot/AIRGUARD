@@ -30,3 +30,10 @@ test('parseResponseBody guards against unexpected HTML on 200 OK', () => {
   assert.equal(htmlOn200.ok, false);
   assert.match(htmlOn200.error || '', /non-JSON/i);
 });
+
+test('parseResponseBody reports clear backend error on HTML 404', () => {
+  const notFoundRes = parseResponseBody(404, false, '<html><title>404 Page not found</title></html>');
+  assert.equal(notFoundRes.ok, false);
+  assert.equal(notFoundRes.status, 404);
+  assert.match(notFoundRes.error || '', /HTTP 404/);
+});

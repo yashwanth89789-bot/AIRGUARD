@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
+import fs from 'fs';
 import path from 'path';
 import { getCityEnvironmentalSnapshot, listSupportedCities } from './server/envService.ts';
 import {
@@ -594,7 +595,16 @@ async function startServer() {
     }
   });
 
-  const isProd = process.env.NODE_ENV === 'production';
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ error: 'API route not found.' });
+  });
+
+  const isDevLifecycle =
+    process.env.npm_lifecycle_event === 'dev' || process.argv.includes('--port');
+  const distPath = path.resolve(process.cwd(), 'dist');
+  const isProd =
+    process.env.NODE_ENV === 'production' ||
+    (!isDevLifecycle && fs.existsSync(path.join(distPath, 'index.html')));
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -620,7 +630,6 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.resolve(process.cwd(), 'dist');
     app.use(
       '/assets',
       express.static(path.join(distPath, 'assets'), {

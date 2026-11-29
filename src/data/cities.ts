@@ -1,4 +1,4 @@
-import type { PollutantReadings, WeatherConditions } from '../types/airguard';
+import type { PollutantReadings, WeatherConditions } from '../types/airguard.ts';
 
 export interface CitySeedDefinition {
   id: string;

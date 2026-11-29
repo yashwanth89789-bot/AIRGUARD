@@ -63,6 +63,14 @@ export function parseResponseBody<T>(
     };
   }
 
+  if (status === 404) {
+    return {
+      ok: false,
+      status,
+      error: 'AI backend endpoint (/api/ai) was not found (HTTP 404). Reload or redeploy the full-stack server.',
+    };
+  }
+
   return {
     ok: false,
     status,
