@@ -67,7 +67,7 @@ export function parseResponseBody<T>(
     return {
       ok: false,
       status,
-      error: 'AI backend endpoint (/api/ai) was not found (HTTP 404). Reload or redeploy the full-stack server.',
+      error: 'AI backend endpoint (/api/ai) returned HTTP 404. Static shared previews do not run the full-stack server—use the live AI Studio preview or deploy as a full-stack Node service.',
     };
   }
 

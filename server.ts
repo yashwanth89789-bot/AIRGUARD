@@ -599,8 +599,7 @@ async function startServer() {
     res.status(404).json({ error: 'API route not found.' });
   });
 
-  const isDevLifecycle =
-    process.env.npm_lifecycle_event === 'dev' || process.argv.includes('--port');
+  const isDevLifecycle = process.env.npm_lifecycle_event === 'dev';
   const distPath = path.resolve(process.cwd(), 'dist');
   const isProd =
     process.env.NODE_ENV === 'production' ||
