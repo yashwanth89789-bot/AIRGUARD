@@ -178,8 +178,7 @@ export const PollutantTelemetryGrid: React.FC<PollutantTelemetryGridProps> = ({ 
           <svg
             viewBox={`0 0 ${chartW} ${chartH + 22}`}
             className="w-full min-w-[460px]"
-            role="img"
-            aria-label="24 hour AQI forecast chart"
+            aria-hidden="true"
           >
             <line x1={padX} y1={chartH - padY} x2={chartW - padX} y2={chartH - padY} stroke="#1E293B" strokeWidth="1" />
             <line x1={padX} y1={padY} x2={chartW - padX} y2={padY} stroke="#1E293B" strokeDasharray="3 3" strokeWidth="1" />
@@ -204,9 +203,6 @@ export const PollutantTelemetryGrid: React.FC<PollutantTelemetryGridProps> = ({ 
                   fill={hoveredIdx === idx ? '#34D399' : '#22D3EE'}
                   className="cursor-pointer"
                   onMouseEnter={() => setHoveredIdx(idx)}
-                  onFocus={() => setHoveredIdx(idx)}
-                  tabIndex={0}
-                  aria-label={`${p.pt.hourLabel}: AQI ${p.pt.aqi}, PM2.5 ${p.pt.pm25}`}
                 />
                 <text
                   x={p.x}
@@ -222,6 +218,34 @@ export const PollutantTelemetryGrid: React.FC<PollutantTelemetryGridProps> = ({ 
             ))}
           </svg>
         </div>
+
+        {points.length > 0 && (
+          <div
+            role="group"
+            aria-label="Hourly AQI forecast points"
+            className="mt-3 flex flex-wrap gap-1.5"
+          >
+            {points.map((p, idx) => {
+              const selected = (hoveredIdx ?? 0) === idx;
+              return (
+                <button
+                  key={p.pt.isoTime}
+                  type="button"
+                  onClick={() => setHoveredIdx(idx)}
+                  onFocus={() => setHoveredIdx(idx)}
+                  aria-pressed={selected}
+                  className={`rounded-md border px-2 py-1 font-mono text-[11px] tabular-nums transition-colors cursor-pointer ${
+                    selected
+                      ? 'border-cyan-400/60 bg-cyan-500/15 text-cyan-200'
+                      : 'border-slate-800 bg-[#0B1018] text-slate-400 hover:border-slate-700 hover:text-slate-200'
+                  }`}
+                >
+                  {p.pt.hourLabel} · {p.pt.aqi}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
     </section>
   );

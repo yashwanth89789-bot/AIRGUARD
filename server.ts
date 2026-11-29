@@ -1,7 +1,8 @@
 import 'dotenv/config';
-import express, { type NextFunction, type Request, type Response } from 'express';
+import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import { getCityEnvironmentalSnapshot, listSupportedCities } from './server/envService.ts';
 import {
   askCityAssistant,
@@ -26,6 +27,15 @@ import {
   upvoteCommunityReport,
   verifySessionToken,
 } from './server/store.ts';
+import {
+  formatGeminiError,
+  parseCoordinatePair,
+  sanitizeChatHistory,
+  validateActivityInput,
+  validateCommunityReportInput,
+  validateFamilyInput,
+  validateRegisterInput,
+} from './server/validation.ts';
 import type { GoogleAirQualitySummary, UserAccount } from './src/types/airguard.ts';
 
 const ALLOWED_AQ_TILE_TYPES = new Set([
@@ -52,6 +62,13 @@ interface AuthedRequest extends Request {
   user?: UserAccount;
 }
 
+function attachSecurityHeaders(_req: Request, res: Response, next: NextFunction): void {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), payment=()');
+  next();
+}
+
 function attachOptionalUser(req: AuthedRequest, _res: Response, next: NextFunction): void {
   const authHeader = req.headers.authorization;
   if (authHeader && authHeader.startsWith('Bearer ')) {
@@ -70,42 +87,12 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): voi
   next();
 }
 
-function formatGeminiError(err: unknown): { status: number; message: string } {
-  const raw = err instanceof Error ? err.message : 'AI service error';
-  const errName = err instanceof Error ? err.name : '';
-  const statusCode = (err as Error & { statusCode?: number })?.statusCode;
-  if (statusCode === 503 || raw.includes('GEMINI_API_KEY')) {
-    return { status: 503, message: 'Gemini API key is not configured in Settings > Secrets.' };
-  }
-  if (raw.includes('429') || raw.includes('RESOURCE_EXHAUSTED')) {
-    const retryMatch = raw.match(/retry in ([0-9.]+s)/i);
-    const retryHint = retryMatch ? ` Retry in ~${retryMatch[1]}.` : '';
-    return {
-      status: 429,
-      message: `Gemini API quota limit reached on the active key.${retryHint} Select a billing-enabled API key in Settings > Secrets to increase quota.`,
-    };
-  }
-  if (raw.includes('503') || raw.includes('UNAVAILABLE') || raw.includes('high demand')) {
-    return { status: 503, message: 'AI service is temporarily experiencing high demand. Please retry shortly.' };
-  }
-  if (raw.includes('403') || raw.includes('PERMISSION_DENIED') || raw.includes('API_KEY_INVALID')) {
-    return { status: 403, message: 'Gemini API key was rejected. Check Settings > Secrets.' };
-  }
-  if (
-    errName === 'AbortError' ||
-    raw.includes('timeout') ||
-    raw.includes('Timeout') ||
-    raw.includes('timed out') ||
-    raw.includes('DEADLINE_EXCEEDED') ||
-    raw.includes('aborted')
-  ) {
-    return { status: 504, message: 'AI service timed out waiting for a response. Please retry.' };
-  }
-  return { status: 502, message: 'Unable to reach AI service right now. Please try again.' };
-}
-
-async function startServer() {
+export async function createApp(options?: { attachFrontend?: boolean }): Promise<Express> {
+  const attachFrontend = options?.attachFrontend ?? true;
   const app = express();
+
+  app.disable('x-powered-by');
+  app.use(attachSecurityHeaders);
   app.use(express.json({ limit: '1mb' }));
   app.use(attachOptionalUser);
 
@@ -126,12 +113,13 @@ async function startServer() {
 
   app.post('/api/maps/air-quality', async (req, res) => {
     const key = getGoogleMapsApiKey();
-    const lat = Number(req.body?.lat);
-    const lng = Number(req.body?.lng);
-    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
-      res.status(400).json({ error: 'Valid lat and lng coordinates are required.' });
+    const parsedCoords = parseCoordinatePair(req.body?.lat, req.body?.lng);
+    if (!parsedCoords.ok || parsedCoords.lat === undefined || parsedCoords.lng === undefined) {
+      res.status(400).json({ error: 'Valid lat (-90..90) and lng (-180..180) coordinates are required.' });
       return;
     }
+    const { lat, lng } = parsedCoords;
+
     if (!key) {
       res.json({ available: false, reason: 'Google Maps API key not configured.' } satisfies GoogleAirQualitySummary);
       return;
@@ -310,15 +298,18 @@ async function startServer() {
   // Live Environmental Telemetry
   app.get('/api/environment', async (req, res) => {
     try {
-      const cityId = typeof req.query.cityId === 'string' ? req.query.cityId : undefined;
-      const lat = typeof req.query.lat === 'string' ? Number(req.query.lat) : undefined;
-      const lng = typeof req.query.lng === 'string' ? Number(req.query.lng) : undefined;
-      const customName = typeof req.query.name === 'string' ? req.query.name : undefined;
+      const cityId = typeof req.query.cityId === 'string' ? req.query.cityId.slice(0, 40) : undefined;
+      const customName = typeof req.query.name === 'string' ? req.query.name.slice(0, 80) : undefined;
+      const parsedCoords = parseCoordinatePair(req.query.lat, req.query.lng);
+      if (!parsedCoords.ok) {
+        res.status(400).json({ error: parsedCoords.error });
+        return;
+      }
 
       const snapshot = await getCityEnvironmentalSnapshot({
         cityId,
-        lat: Number.isFinite(lat) ? lat : undefined,
-        lng: Number.isFinite(lng) ? lng : undefined,
+        lat: parsedCoords.lat,
+        lng: parsedCoords.lng,
         customName,
       });
       res.json(snapshot);
@@ -329,21 +320,14 @@ async function startServer() {
 
   // Authentication Routes
   app.post('/api/auth/register', (req, res) => {
-    const { name, email, password, cityId } = req.body ?? {};
-    if (typeof name !== 'string' || name.trim().length < 2) {
-      res.status(400).json({ error: 'Name must be at least 2 characters.' });
-      return;
-    }
-    if (typeof email !== 'string' || !email.includes('@')) {
-      res.status(400).json({ error: 'Valid email address is required.' });
-      return;
-    }
-    if (typeof password !== 'string' || password.length < 6) {
-      res.status(400).json({ error: 'Password must be at least 6 characters.' });
+    const validated = validateRegisterInput((req.body ?? {}) as Record<string, unknown>);
+    if (!validated.ok) {
+      res.status(400).json({ error: validated.error });
       return;
     }
     try {
-      const result = registerUser(name, email, password, typeof cityId === 'string' ? cityId : 'hyderabad');
+      const { name, email, password, cityId } = validated.value;
+      const result = registerUser(name, email, password, cityId);
       res.status(201).json(result);
     } catch (err) {
       if (err instanceof Error && err.message === 'EMAIL_EXISTS') {
@@ -356,7 +340,7 @@ async function startServer() {
 
   app.post('/api/auth/login', (req, res) => {
     const { email, password } = req.body ?? {};
-    if (typeof email !== 'string' || typeof password !== 'string') {
+    if (typeof email !== 'string' || typeof password !== 'string' || !email.trim() || !password) {
       res.status(400).json({ error: 'Email and password are required.' });
       return;
     }
@@ -370,7 +354,7 @@ async function startServer() {
 
   app.post('/api/auth/demo', (req, res) => {
     const { cityId } = req.body ?? {};
-    const result = loginOrCreateDemoCitizen(typeof cityId === 'string' ? cityId : 'hyderabad');
+    const result = loginOrCreateDemoCitizen(typeof cityId === 'string' ? cityId.slice(0, 40) : 'hyderabad');
     res.json(result);
   });
 
@@ -391,22 +375,12 @@ async function startServer() {
   });
 
   app.post('/api/family', requireAuth, (req: AuthedRequest, res) => {
-    const { name, role, ageGroup, respiratorySensitivity, outdoorWindow, commuteMode, notes } = req.body ?? {};
-    if (typeof name !== 'string' || name.trim().length < 1) {
-      res.status(400).json({ error: 'Member name is required.' });
+    const validated = validateFamilyInput((req.body ?? {}) as Record<string, unknown>);
+    if (!validated.ok) {
+      res.status(400).json({ error: validated.error });
       return;
     }
-    const allowedRoles = ['Child', 'Elderly', 'Outdoor Worker', 'School Commuter', 'General Adult'];
-    const allowedSens = ['Standard', 'Elevated', 'High'];
-    const members = addFamilyProfile(req.user!.id, {
-      name: name.trim(),
-      role: allowedRoles.includes(role) ? role : 'General Adult',
-      ageGroup: typeof ageGroup === 'string' && ageGroup.trim() ? ageGroup.trim() : 'Adult',
-      respiratorySensitivity: allowedSens.includes(respiratorySensitivity) ? respiratorySensitivity : 'Standard',
-      outdoorWindow: typeof outdoorWindow === 'string' && outdoorWindow.trim() ? outdoorWindow.trim() : '07:00 – 08:30',
-      commuteMode: typeof commuteMode === 'string' && commuteMode.trim() ? commuteMode.trim() : 'Public Transit',
-      notes: typeof notes === 'string' ? notes.trim() : '',
-    });
+    const members = addFamilyProfile(req.user!.id, validated.value);
     res.status(201).json({ members });
   });
 
@@ -425,33 +399,19 @@ async function startServer() {
   });
 
   app.post('/api/receipt/activities', requireAuth, (req: AuthedRequest, res) => {
-    const { title, category, co2eDeltaKg, assumptionNote } = req.body ?? {};
-    if (typeof title !== 'string' || title.trim().length < 3) {
-      res.status(400).json({ error: 'Activity description is required.' });
+    const validated = validateActivityInput((req.body ?? {}) as Record<string, unknown>);
+    if (!validated.ok) {
+      res.status(400).json({ error: validated.error });
       return;
     }
-    const numericDelta = Number(co2eDeltaKg);
-    if (!Number.isFinite(numericDelta)) {
-      res.status(400).json({ error: 'Valid CO2e kg delta is required.' });
-      return;
-    }
-    const allowedCats = ['Transport', 'Energy', 'Waste', 'Exposure'];
-    const activities = addActivity(req.user!.id, {
-      title: title.trim(),
-      category: allowedCats.includes(category) ? category : 'Transport',
-      co2eDeltaKg: Number(numericDelta.toFixed(2)),
-      assumptionNote:
-        typeof assumptionNote === 'string' && assumptionNote.trim()
-          ? assumptionNote.trim()
-          : 'User-logged daily decision estimate',
-    });
+    const activities = addActivity(req.user!.id, validated.value);
     res.status(201).json({ activities });
   });
 
   app.post('/api/lifestyle/adopt', requireAuth, (req: AuthedRequest, res) => {
     const { routineId } = req.body ?? {};
-    if (typeof routineId !== 'string' || !routineId.trim()) {
-      res.status(400).json({ error: 'routineId is required.' });
+    if (typeof routineId !== 'string' || !routineId.trim() || routineId.trim().length > 80) {
+      res.status(400).json({ error: 'Valid routineId is required.' });
       return;
     }
     const adoptedIds = toggleAdoptedRoutine(req.user!.id, routineId.trim());
@@ -460,30 +420,17 @@ async function startServer() {
 
   // Community Network
   app.get('/api/community', (req: AuthedRequest, res) => {
-    const cityId = typeof req.query.cityId === 'string' ? req.query.cityId : 'hyderabad';
+    const cityId = typeof req.query.cityId === 'string' ? req.query.cityId.slice(0, 40) : 'hyderabad';
     res.json(getCommunityData(cityId, req.user?.id));
   });
 
   app.post('/api/community/reports', requireAuth, (req: AuthedRequest, res) => {
-    const { cityId, neighborhood, lat, lng, category, severity, description, anonymous } = req.body ?? {};
-    if (typeof neighborhood !== 'string' || neighborhood.trim().length < 2) {
-      res.status(400).json({ error: 'Neighborhood name is required.' });
+    const validated = validateCommunityReportInput((req.body ?? {}) as Record<string, unknown>);
+    if (!validated.ok) {
+      res.status(400).json({ error: validated.error });
       return;
     }
-    if (typeof description !== 'string' || description.trim().length < 6) {
-      res.status(400).json({ error: 'Observation description must be at least 6 characters.' });
-      return;
-    }
-    const report = createCommunityReport(req.user!, {
-      cityId: typeof cityId === 'string' ? cityId : 'hyderabad',
-      neighborhood,
-      lat: Number.isFinite(Number(lat)) ? Number(lat) : 17.39,
-      lng: Number.isFinite(Number(lng)) ? Number(lng) : 78.48,
-      category: category || 'Traffic Congestion',
-      severity: severity || 'Moderate',
-      description,
-      anonymous: Boolean(anonymous),
-    });
+    const report = createCommunityReport(req.user!, validated.value);
     res.status(201).json({ report });
   });
 
@@ -509,11 +456,16 @@ async function startServer() {
   app.post('/api/ai/briefing', async (req, res) => {
     try {
       const { cityId, lat, lng, customName, force } = req.body ?? {};
+      const parsedCoords = parseCoordinatePair(lat, lng);
+      if (!parsedCoords.ok) {
+        res.status(400).json({ error: parsedCoords.error });
+        return;
+      }
       const snapshot = await getCityEnvironmentalSnapshot({
-        cityId: typeof cityId === 'string' ? cityId : 'hyderabad',
-        lat: Number.isFinite(Number(lat)) ? Number(lat) : undefined,
-        lng: Number.isFinite(Number(lng)) ? Number(lng) : undefined,
-        customName: typeof customName === 'string' ? customName : undefined,
+        cityId: typeof cityId === 'string' ? cityId.slice(0, 40) : 'hyderabad',
+        lat: parsedCoords.lat,
+        lng: parsedCoords.lng,
+        customName: typeof customName === 'string' ? customName.slice(0, 80) : undefined,
       });
       const briefing = await generateCityVoiceBriefing(snapshot, Boolean(force));
       res.json(briefing);
@@ -526,10 +478,15 @@ async function startServer() {
   app.post('/api/ai/reprogram', async (req: AuthedRequest, res) => {
     try {
       const { cityId, lat, lng } = req.body ?? {};
+      const parsedCoords = parseCoordinatePair(lat, lng);
+      if (!parsedCoords.ok) {
+        res.status(400).json({ error: parsedCoords.error });
+        return;
+      }
       const snapshot = await getCityEnvironmentalSnapshot({
-        cityId: typeof cityId === 'string' ? cityId : 'hyderabad',
-        lat: Number.isFinite(Number(lat)) ? Number(lat) : undefined,
-        lng: Number.isFinite(Number(lng)) ? Number(lng) : undefined,
+        cityId: typeof cityId === 'string' ? cityId.slice(0, 40) : 'hyderabad',
+        lat: parsedCoords.lat,
+        lng: parsedCoords.lng,
       });
       const family = getFamilyProfiles(req.user?.id);
       const recommendations = await generateLifestyleRecommendations(snapshot, family);
@@ -543,17 +500,22 @@ async function startServer() {
   app.post('/api/ai/chat', async (req: AuthedRequest, res) => {
     try {
       const { question, cityId, lat, lng, history } = req.body ?? {};
-      if (typeof question !== 'string' || question.trim().length < 2) {
-        res.status(400).json({ error: 'Please enter a question.' });
+      if (typeof question !== 'string' || question.trim().length < 2 || question.trim().length > 1000) {
+        res.status(400).json({ error: 'Question must be between 2 and 1000 characters.' });
+        return;
+      }
+      const parsedCoords = parseCoordinatePair(lat, lng);
+      if (!parsedCoords.ok) {
+        res.status(400).json({ error: parsedCoords.error });
         return;
       }
       const snapshot = await getCityEnvironmentalSnapshot({
-        cityId: typeof cityId === 'string' ? cityId : 'hyderabad',
-        lat: Number.isFinite(Number(lat)) ? Number(lat) : undefined,
-        lng: Number.isFinite(Number(lng)) ? Number(lng) : undefined,
+        cityId: typeof cityId === 'string' ? cityId.slice(0, 40) : 'hyderabad',
+        lat: parsedCoords.lat,
+        lng: parsedCoords.lng,
       });
       const family = getFamilyProfiles(req.user?.id);
-      const safeHistory = Array.isArray(history) ? history : [];
+      const safeHistory = sanitizeChatHistory(history);
       const result = await askCityAssistant({
         question: question.trim(),
         snapshot,
@@ -574,15 +536,20 @@ async function startServer() {
   app.post('/api/ai/explore-places', async (req, res) => {
     try {
       const { query, cityId, lat, lng, customName } = req.body ?? {};
-      if (typeof query !== 'string' || query.trim().length < 2) {
-        res.status(400).json({ error: 'Please provide a location search query.' });
+      if (typeof query !== 'string' || query.trim().length < 2 || query.trim().length > 300) {
+        res.status(400).json({ error: 'Location search query must be between 2 and 300 characters.' });
+        return;
+      }
+      const parsedCoords = parseCoordinatePair(lat, lng);
+      if (!parsedCoords.ok) {
+        res.status(400).json({ error: parsedCoords.error });
         return;
       }
       const snapshot = await getCityEnvironmentalSnapshot({
-        cityId: typeof cityId === 'string' ? cityId : 'hyderabad',
-        lat: Number.isFinite(Number(lat)) ? Number(lat) : undefined,
-        lng: Number.isFinite(Number(lng)) ? Number(lng) : undefined,
-        customName: typeof customName === 'string' ? customName : undefined,
+        cityId: typeof cityId === 'string' ? cityId.slice(0, 40) : 'hyderabad',
+        lat: parsedCoords.lat,
+        lng: parsedCoords.lng,
+        customName: typeof customName === 'string' ? customName.slice(0, 80) : undefined,
       });
       const exploration = await exploreGroundedPlaces({
         query: query.trim(),
@@ -599,58 +566,65 @@ async function startServer() {
     res.status(404).json({ error: 'API route not found.' });
   });
 
-  const isDevLifecycle = process.env.npm_lifecycle_event === 'dev';
-  const distPath = path.resolve(process.cwd(), 'dist');
-  const isProd =
-    process.env.NODE_ENV === 'production' ||
-    (!isDevLifecycle && fs.existsSync(path.join(distPath, 'index.html')));
-  if (!isProd) {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: false, ws: false },
-      appType: 'spa',
-    });
-    // HMR is disabled in AI Studio preview; replace @vite/client WebSocket transport with a safe no-op
-    app.get('/@vite/client', async (_req, res, next) => {
-      try {
-        const result = await vite.transformRequest('/@vite/client');
-        if (result?.code) {
-          const patched = result.code.replace(
-            /const transport = normalizeModuleRunnerTransport\(\(\(\) => \{[\s\S]*?\}\)\(\)\);/,
-            'const transport = normalizeModuleRunnerTransport({ async connect() {}, async disconnect() {}, async send() {} });'
-          );
-          res.status(200).type('application/javascript').send(patched);
-          return;
-        }
-      } catch {
-        // Fall through to Vite middleware on unexpected error
-      }
-      next();
-    });
-    app.use(vite.middlewares);
-  } else {
-    app.use(
-      '/assets',
-      express.static(path.join(distPath, 'assets'), {
-        maxAge: '1y',
-        immutable: true,
-      })
-    );
-    app.use(
-      express.static(distPath, {
-        setHeaders: (res, filePath) => {
-          if (filePath.endsWith('index.html') || filePath.endsWith('sw.js')) {
-            res.setHeader('Cache-Control', 'no-cache');
+  if (attachFrontend) {
+    const isDevLifecycle = process.env.npm_lifecycle_event === 'dev';
+    const distPath = path.resolve(process.cwd(), 'dist');
+    const isProd =
+      process.env.NODE_ENV === 'production' ||
+      (!isDevLifecycle && fs.existsSync(path.join(distPath, 'index.html')));
+    if (!isProd) {
+      const { createServer: createViteServer } = await import('vite');
+      const vite = await createViteServer({
+        server: { middlewareMode: true, hmr: false, ws: false },
+        appType: 'spa',
+      });
+      // HMR is disabled in AI Studio preview; replace @vite/client WebSocket transport with a safe no-op
+      app.get('/@vite/client', async (_req, res, next) => {
+        try {
+          const result = await vite.transformRequest('/@vite/client');
+          if (result?.code) {
+            const patched = result.code.replace(
+              /const transport = normalizeModuleRunnerTransport\(\(\(\) => \{[\s\S]*?\}\)\(\)\);/,
+              'const transport = normalizeModuleRunnerTransport({ async connect() {}, async disconnect() {}, async send() {} });'
+            );
+            res.status(200).type('application/javascript').send(patched);
+            return;
           }
-        },
-      })
-    );
-    app.get('*', (_req, res) => {
-      res.setHeader('Cache-Control', 'no-cache');
-      res.sendFile(path.join(distPath, 'index.html'));
-    });
+        } catch {
+          // Fall through to Vite middleware on unexpected error
+        }
+        next();
+      });
+      app.use(vite.middlewares);
+    } else {
+      app.use(
+        '/assets',
+        express.static(path.join(distPath, 'assets'), {
+          maxAge: '1y',
+          immutable: true,
+        })
+      );
+      app.use(
+        express.static(distPath, {
+          setHeaders: (res, filePath) => {
+            if (filePath.endsWith('index.html') || filePath.endsWith('sw.js')) {
+              res.setHeader('Cache-Control', 'no-cache');
+            }
+          },
+        })
+      );
+      app.get('*', (_req, res) => {
+        res.setHeader('Cache-Control', 'no-cache');
+        res.sendFile(path.join(distPath, 'index.html'));
+      });
+    }
   }
 
+  return app;
+}
+
+async function startServer() {
+  const app = await createApp({ attachFrontend: true });
   const port = Number(process.env.PORT) || 3000;
   const server = app.listen(port, '0.0.0.0', () => {
     console.log(`AIRGUARD AI command server running at http://localhost:${port}`);
@@ -662,7 +636,12 @@ async function startServer() {
   server.headersTimeout = 66000;
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start AIRGUARD AI server:', err);
-  process.exit(1);
-});
+const isMainModule =
+  Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isMainModule) {
+  startServer().catch((err) => {
+    console.error('Failed to start AIRGUARD AI server:', err);
+    process.exit(1);
+  });
+}

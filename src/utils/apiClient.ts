@@ -5,6 +5,16 @@ export interface ApiResult<T> {
   error?: string;
 }
 
+export function isSafeHttpUrl(rawUrl: string | undefined | null): boolean {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
 export function parseResponseBody<T>(
   status: number,
   ok: boolean,

@@ -1,4 +1,13 @@
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import {
+  GoogleGenAI,
+  ThinkingLevel,
+  Type,
+  type GenerateContentConfig,
+  type GenerateContentResponse,
+  type Schema,
+  type Tool,
+  type ToolConfig,
+} from '@google/genai';
 import type {
   CityEnvironmentalSnapshot,
   CityVoiceBriefing,
@@ -37,7 +46,7 @@ const reprogramCache = new Map<string, { expiresAt: number; data: LifestyleRecom
 let primaryModelCooldownUntil = 0;
 let mapsToolCooldownUntil = 0;
 
-function isAuthOrConfigError(err: unknown): boolean {
+export function isAuthOrConfigError(err: unknown): boolean {
   const raw = err instanceof Error ? err.message : '';
   return (
     raw.includes('GEMINI_API_KEY') ||
@@ -47,12 +56,12 @@ function isAuthOrConfigError(err: unknown): boolean {
   );
 }
 
-function isQuotaError(err: unknown): boolean {
+export function isQuotaError(err: unknown): boolean {
   const raw = err instanceof Error ? err.message : '';
   return raw.includes('429') || raw.includes('RESOURCE_EXHAUSTED');
 }
 
-function isFallbackEligibleError(err: unknown): boolean {
+export function isFallbackEligibleError(err: unknown): boolean {
   if (isAuthOrConfigError(err)) return false;
   const raw = err instanceof Error ? err.message : '';
   const name = err instanceof Error ? err.name : '';
@@ -73,9 +82,17 @@ function isFallbackEligibleError(err: unknown): boolean {
   );
 }
 
-function isNonRetryableGeminiError(err: unknown): boolean {
-  const raw = err instanceof Error ? err.message : '';
+export function isNonRetryableGeminiError(err: unknown): boolean {
   return isAuthOrConfigError(err) || isQuotaError(err);
+}
+
+function isSafeHttpUri(rawUri: string): boolean {
+  try {
+    const parsed = new URL(rawUri);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
 }
 
 async function generateWithModelFallback(
@@ -84,13 +101,13 @@ async function generateWithModelFallback(
     contents: string;
     systemInstruction?: string;
     responseMimeType?: string;
-    responseSchema?: unknown;
-    tools?: Array<Record<string, unknown>>;
-    toolConfig?: Record<string, unknown>;
+    responseSchema?: Schema;
+    tools?: Tool[];
+    toolConfig?: ToolConfig;
   }
-) {
-  const buildConfig = (model: string) => {
-    const cfg: Record<string, unknown> = {};
+): Promise<GenerateContentResponse> {
+  const buildConfig = (model: string): GenerateContentConfig => {
+    const cfg: GenerateContentConfig = {};
     if (model === 'gemini-4-hydrogen') {
       cfg.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
     }
@@ -106,7 +123,7 @@ async function generateWithModelFallback(
     return await ai.models.generateContent({
       model: 'gemini-3.1-flash-lite',
       contents: params.contents,
-      config: buildConfig('gemini-3.1-flash-lite') as never,
+      config: buildConfig('gemini-3.1-flash-lite'),
     });
   }
 
@@ -114,7 +131,7 @@ async function generateWithModelFallback(
     return await ai.models.generateContent({
       model: 'gemini-4-hydrogen',
       contents: params.contents,
-      config: buildConfig('gemini-4-hydrogen') as never,
+      config: buildConfig('gemini-4-hydrogen'),
     });
   } catch (err) {
     if (!isFallbackEligibleError(err)) {
@@ -125,7 +142,7 @@ async function generateWithModelFallback(
     return await ai.models.generateContent({
       model: 'gemini-3.1-flash-lite',
       contents: params.contents,
-      config: buildConfig('gemini-3.1-flash-lite') as never,
+      config: buildConfig('gemini-3.1-flash-lite'),
     });
   }
 }
@@ -314,7 +331,7 @@ And realistic estimatedCo2eKgPerMonth (number).`;
   return parsed;
 }
 
-function extractMapsGroundingSources(response: {
+export interface GroundingResponseShape {
   candidates?: Array<{
     groundingMetadata?: {
       groundingChunks?: Array<{
@@ -329,14 +346,16 @@ function extractMapsGroundingSources(response: {
       }>;
     };
   }>;
-}): GroundingPlaceSource[] {
+}
+
+export function extractMapsGroundingSources(response: GroundingResponseShape): GroundingPlaceSource[] {
   const chunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
   const seen = new Set<string>();
   const sources: GroundingPlaceSource[] = [];
 
   for (const chunk of chunks) {
     const maps = chunk.maps;
-    if (!maps?.uri) continue;
+    if (!maps?.uri || !isSafeHttpUri(maps.uri)) continue;
     if (seen.has(maps.uri)) continue;
     seen.add(maps.uri);
 
@@ -416,7 +435,7 @@ SCIENTIFIC & SAFETY GUARDRAILS:
 
       return {
         reply: (response.text ?? 'Unable to generate a response right now.').trim(),
-        groundingSources: extractMapsGroundingSources(response as never),
+        groundingSources: extractMapsGroundingSources(response as GroundingResponseShape),
       };
     } catch (err) {
       if (isAuthOrConfigError(err)) {
@@ -523,7 +542,7 @@ Give 3-4 concise, practical recommendations referencing safer sector types (e.g.
         const result: GroundedPlaceExploration = {
           query,
           summary: (response.text ?? 'No grounded locations found for this query.').trim(),
-          groundingSources: extractMapsGroundingSources(response as never),
+          groundingSources: extractMapsGroundingSources(response as GroundingResponseShape),
           answeredAtIso: new Date().toISOString(),
         };
         placesCache.set(cacheKey, { expiresAt: Date.now() + 10 * 60 * 1000, data: result });

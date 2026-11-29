@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseResponseBody, postJsonWithRetry } from './apiClient';
+import { isSafeHttpUrl, parseResponseBody, postJsonWithRetry } from './apiClient';
 
 test('parseResponseBody parses successful JSON payloads', () => {
   const result = parseResponseBody<{ reply: string }>(200, true, '{"reply":"Stay indoors."}');
@@ -60,4 +60,13 @@ test('postJsonWithRetry recovers after transient network failure', async () => {
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test('isSafeHttpUrl allows http/https URLs and blocks unsafe schemes', () => {
+  assert.equal(isSafeHttpUrl('https://maps.google.com/?cid=123'), true);
+  assert.equal(isSafeHttpUrl('http://localhost:3000/test'), true);
+  assert.equal(isSafeHttpUrl('javascript:alert(1)'), false);
+  assert.equal(isSafeHttpUrl('data:text/html,<script>alert(1)</script>'), false);
+  assert.equal(isSafeHttpUrl('not-a-url'), false);
+  assert.equal(isSafeHttpUrl(undefined), false);
 });

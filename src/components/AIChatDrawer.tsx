@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ExternalLink, MapPin, Send, X } from 'lucide-react';
 import type { CityEnvironmentalSnapshot, GroundingPlaceSource } from '../types/airguard';
-import { postJsonWithRetry } from '../utils/apiClient';
+import { isSafeHttpUrl, postJsonWithRetry } from '../utils/apiClient';
 
 interface AIChatDrawerProps {
   isOpen: boolean;
@@ -96,13 +96,27 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
     }
   };
 
+  const sendQuestionRef = useRef(sendQuestion);
+  sendQuestionRef.current = sendQuestion;
+
   useEffect(() => {
     if (isOpen && initialPrompt && snapshot) {
       const p = initialPrompt;
       onClearInitialPrompt();
-      void sendQuestion(p);
+      void sendQuestionRef.current(p);
     }
-  }, [isOpen, initialPrompt, snapshot]);
+  }, [isOpen, initialPrompt, snapshot, onClearInitialPrompt]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
@@ -173,32 +187,34 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
                 {m.role === 'user' ? 'You' : `AIRGUARD AI · ${snapshot?.cityName || 'City Intelligence'}`}
               </div>
               <div>{m.content}</div>
-              {m.groundingSources && m.groundingSources.length > 0 && (
+              {m.groundingSources && m.groundingSources.some((src) => isSafeHttpUrl(src.uri)) && (
                 <div className="mt-3 border-t border-slate-800/80 pt-2.5 space-y-1.5">
                   <div className="flex items-center gap-1.5 text-[11px] font-medium text-cyan-300">
                     <MapPin className="h-3 w-3" aria-hidden="true" />
                     <span>Google Maps Grounded Sources</span>
                   </div>
                   <div className="grid gap-1.5">
-                    {m.groundingSources.map((src) => (
-                      <a
-                        key={src.uri}
-                        href={src.uri}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="flex items-start justify-between gap-2 rounded-lg border border-slate-800 bg-[#080C12] px-2.5 py-2 text-xs text-slate-200 hover:border-cyan-400/50 hover:text-cyan-200 transition-colors"
-                      >
-                        <div className="min-w-0">
-                          <div className="font-medium truncate">{src.title}</div>
-                          {src.reviewSnippets?.[0] && (
-                            <div className="mt-0.5 text-[11px] text-slate-400 line-clamp-1">
-                              “{src.reviewSnippets[0]}”
-                            </div>
-                          )}
-                        </div>
-                        <ExternalLink className="h-3.5 w-3.5 shrink-0 text-cyan-400 mt-0.5" aria-hidden="true" />
-                      </a>
-                    ))}
+                    {m.groundingSources
+                      .filter((src) => isSafeHttpUrl(src.uri))
+                      .map((src) => (
+                        <a
+                          key={src.uri}
+                          href={src.uri}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="flex items-start justify-between gap-2 rounded-lg border border-slate-800 bg-[#080C12] px-2.5 py-2 text-xs text-slate-200 hover:border-cyan-400/50 hover:text-cyan-200 transition-colors"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-medium truncate">{src.title}</div>
+                            {src.reviewSnippets?.[0] && (
+                              <div className="mt-0.5 text-[11px] text-slate-400 line-clamp-1">
+                                “{src.reviewSnippets[0]}”
+                              </div>
+                            )}
+                          </div>
+                          <ExternalLink className="h-3.5 w-3.5 shrink-0 text-cyan-400 mt-0.5" aria-hidden="true" />
+                        </a>
+                      ))}
                   </div>
                 </div>
               )}

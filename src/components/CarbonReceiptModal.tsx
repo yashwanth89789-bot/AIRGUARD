@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Plus, Receipt, X } from 'lucide-react';
 import type { TrackedActivity } from '../types/airguard';
 import { calculateCarbonReceipt } from '../utils/environmentalMath';
@@ -44,6 +44,17 @@ export const CarbonReceiptModal: React.FC<CarbonReceiptModalProps> = ({
   const [saving, setSaving] = useState(false);
 
   const summary = useMemo(() => calculateCarbonReceipt(activities), [activities]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -152,41 +163,70 @@ export const CarbonReceiptModal: React.FC<CarbonReceiptModalProps> = ({
           {/* Custom Activity Form */}
           <form onSubmit={handleCustomSubmit} className="rounded-xl border border-slate-800 bg-[#0F1622] p-4 space-y-3">
             <div className="text-xs font-medium text-white">Log Custom Activity</div>
-            <input
-              type="text"
-              required
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="e.g., Cycled 6 km for groceries"
-              className="w-full rounded-lg border border-slate-700 bg-[#080C12] px-3 py-2 text-xs text-white focus:border-cyan-400 focus:outline-none"
-            />
-            <div className="grid grid-cols-2 gap-3">
-              <select
-                value={category}
-                onChange={(e) => setCategory(e.target.value as TrackedActivity['category'])}
-                className="rounded-lg border border-slate-700 bg-[#080C12] px-3 py-2 text-xs text-white focus:border-cyan-400 focus:outline-none"
-              >
-                <option value="Transport">Transport</option>
-                <option value="Energy">Energy</option>
-                <option value="Waste">Waste</option>
-                <option value="Exposure">Exposure</option>
-              </select>
+            <div>
+              <label htmlFor="receipt-activity-title" className="block text-[11px] font-medium text-slate-400 mb-1">
+                Activity description
+              </label>
               <input
-                type="number"
-                step="0.1"
-                value={co2eDeltaKg}
-                onChange={(e) => setCo2eDeltaKg(e.target.value)}
-                aria-label="Estimated CO2e change in kg (negative for avoided)"
-                className="rounded-lg border border-slate-700 bg-[#080C12] px-3 py-2 font-mono text-xs text-white focus:border-cyan-400 focus:outline-none"
+                id="receipt-activity-title"
+                type="text"
+                required
+                minLength={3}
+                maxLength={140}
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="e.g., Cycled 6 km for groceries"
+                className="w-full rounded-lg border border-slate-700 bg-[#080C12] px-3 py-2 text-xs text-white focus:border-cyan-400 focus:outline-none"
               />
             </div>
-            <input
-              type="text"
-              value={assumptionNote}
-              onChange={(e) => setAssumptionNote(e.target.value)}
-              placeholder="Calculation assumption (e.g. 6 km × 0.19 kg/km)"
-              className="w-full rounded-lg border border-slate-700 bg-[#080C12] px-3 py-2 text-xs text-slate-300 focus:border-cyan-400 focus:outline-none"
-            />
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="receipt-activity-category" className="block text-[11px] font-medium text-slate-400 mb-1">
+                  Category
+                </label>
+                <select
+                  id="receipt-activity-category"
+                  value={category}
+                  onChange={(e) => setCategory(e.target.value as TrackedActivity['category'])}
+                  className="w-full rounded-lg border border-slate-700 bg-[#080C12] px-3 py-2 text-xs text-white focus:border-cyan-400 focus:outline-none"
+                >
+                  <option value="Transport">Transport</option>
+                  <option value="Energy">Energy</option>
+                  <option value="Waste">Waste</option>
+                  <option value="Exposure">Exposure</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="receipt-activity-co2e" className="block text-[11px] font-medium text-slate-400 mb-1">
+                  CO2e delta (kg)
+                </label>
+                <input
+                  id="receipt-activity-co2e"
+                  type="number"
+                  step="0.1"
+                  min={-500}
+                  max={500}
+                  value={co2eDeltaKg}
+                  onChange={(e) => setCo2eDeltaKg(e.target.value)}
+                  aria-label="Estimated CO2e change in kg (negative for avoided)"
+                  className="w-full rounded-lg border border-slate-700 bg-[#080C12] px-3 py-2 font-mono text-xs text-white focus:border-cyan-400 focus:outline-none"
+                />
+              </div>
+            </div>
+            <div>
+              <label htmlFor="receipt-activity-note" className="block text-[11px] font-medium text-slate-400 mb-1">
+                Calculation assumption
+              </label>
+              <input
+                id="receipt-activity-note"
+                type="text"
+                maxLength={240}
+                value={assumptionNote}
+                onChange={(e) => setAssumptionNote(e.target.value)}
+                placeholder="Calculation assumption (e.g. 6 km × 0.19 kg/km)"
+                className="w-full rounded-lg border border-slate-700 bg-[#080C12] px-3 py-2 text-xs text-slate-300 focus:border-cyan-400 focus:outline-none"
+              />
+            </div>
             <button
               type="submit"
               disabled={saving}

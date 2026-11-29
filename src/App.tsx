@@ -350,6 +350,15 @@ export default function App() {
     return false;
   };
 
+  const surfaceMutationError = async (res: Response, fallbackMessage: string) => {
+    try {
+      const payload = (await res.json()) as { error?: string };
+      setActionNotice(payload.error || fallbackMessage);
+    } catch {
+      setActionNotice(fallbackMessage);
+    }
+  };
+
   const handleAddFamilyMember = async (member: Omit<FamilyMemberProfile, 'id'>) => {
     if (!requireSignedIn()) return;
     const res = await fetch('/api/family', {
@@ -360,6 +369,8 @@ export default function App() {
     if (res.ok) {
       const data = await res.json();
       setFamilyMembers(data.members);
+    } else {
+      await surfaceMutationError(res, 'Unable to add family profile right now.');
     }
   };
 
@@ -372,6 +383,8 @@ export default function App() {
     if (res.ok) {
       const data = await res.json();
       setFamilyMembers(data.members);
+    } else {
+      await surfaceMutationError(res, 'Unable to remove family profile right now.');
     }
   };
 
@@ -385,6 +398,8 @@ export default function App() {
     if (res.ok) {
       const data = await res.json();
       setActivities(data.activities);
+    } else {
+      await surfaceMutationError(res, 'Unable to log activity right now.');
     }
   };
 
@@ -398,6 +413,8 @@ export default function App() {
     if (res.ok) {
       const data = await res.json();
       setAdoptedIds(data.adoptedIds);
+    } else {
+      await surfaceMutationError(res, 'Unable to update adopted routine right now.');
     }
   };
 
@@ -425,6 +442,8 @@ export default function App() {
     if (res.ok) {
       const data = await res.json();
       setReports((prev) => [data.report, ...prev]);
+    } else {
+      await surfaceMutationError(res, 'Unable to submit community report right now.');
     }
   };
 
@@ -437,6 +456,8 @@ export default function App() {
     if (res.ok) {
       const data = await res.json();
       setReports((prev) => prev.map((r) => (r.id === reportId ? data.report : r)));
+    } else {
+      await surfaceMutationError(res, 'Unable to upvote report right now.');
     }
   };
 
@@ -449,6 +470,8 @@ export default function App() {
     if (res.ok) {
       const data = await res.json();
       setCampaigns((prev) => prev.map((c) => (c.id === campaignId ? data.campaign : c)));
+    } else {
+      await surfaceMutationError(res, 'Unable to update campaign membership right now.');
     }
   };
 
@@ -465,6 +488,12 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#080C12] text-slate-100 flex flex-col">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-lg focus:bg-cyan-400 focus:px-3 focus:py-2 focus:text-xs focus:font-semibold focus:text-slate-950"
+      >
+        Skip to main content
+      </a>
       {gmpQuotaExceeded && (
         <div
           role="alert"
@@ -510,8 +539,8 @@ export default function App() {
         geoError={geoError}
       />
 
-      {actionNotice && !user && (
-        <div className="mx-auto mt-3 w-full max-w-[1400px] px-4 sm:px-6">
+      {actionNotice && (
+        <div className="mx-auto mt-3 w-full max-w-[1400px] px-4 sm:px-6" role="status">
           <div className="flex items-center justify-between rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-4 py-2 text-xs text-cyan-200">
             <span>{actionNotice}</span>
             <button
@@ -525,7 +554,7 @@ export default function App() {
         </div>
       )}
 
-      <main className="mx-auto w-full max-w-[1400px] flex-1 px-4 py-6 sm:px-6 sm:py-8 space-y-8">
+      <main id="main-content" className="mx-auto w-full max-w-[1400px] flex-1 px-4 py-6 sm:px-6 sm:py-8 space-y-8">
         <div className={activeTab === 'command' ? 'space-y-8' : 'hidden'} aria-hidden={activeTab !== 'command'}>
           <CityVoiceHero
             snapshot={snapshot}
