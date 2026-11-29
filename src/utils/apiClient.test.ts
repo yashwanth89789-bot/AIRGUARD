@@ -1,0 +1,32 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { parseResponseBody } from './apiClient';
+
+test('parseResponseBody parses successful JSON payloads', () => {
+  const result = parseResponseBody<{ reply: string }>(200, true, '{"reply":"Stay indoors."}');
+  assert.equal(result.ok, true);
+  assert.equal(result.data?.reply, 'Stay indoors.');
+});
+
+test('parseResponseBody extracts structured server error messages', () => {
+  const result = parseResponseBody(429, false, '{"error":"AI rate limit reached."}');
+  assert.equal(result.ok, false);
+  assert.equal(result.status, 429);
+  assert.equal(result.error, 'AI rate limit reached.');
+});
+
+test('parseResponseBody handles non-JSON HTML 502/504 gateway responses gracefully', () => {
+  const timeoutRes = parseResponseBody(504, false, '<html><body>504 Gateway Timeout</body></html>');
+  assert.equal(timeoutRes.ok, false);
+  assert.match(timeoutRes.error || '', /timeout/i);
+
+  const gatewayRes = parseResponseBody(502, false, '<html><body>Bad Gateway</body></html>');
+  assert.equal(gatewayRes.ok, false);
+  assert.match(gatewayRes.error || '', /502/);
+});
+
+test('parseResponseBody guards against unexpected HTML on 200 OK', () => {
+  const htmlOn200 = parseResponseBody(200, true, '<!doctype html><html></html>');
+  assert.equal(htmlOn200.ok, false);
+  assert.match(htmlOn200.error || '', /non-JSON/i);
+});

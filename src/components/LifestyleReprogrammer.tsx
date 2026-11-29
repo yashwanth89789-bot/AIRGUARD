@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Check, RefreshCw } from 'lucide-react';
 import type { CityEnvironmentalSnapshot, LifestyleRecommendation } from '../types/airguard';
+import { postJsonWithRetry } from '../utils/apiClient';
 
 interface LifestyleReprogrammerProps {
   snapshot: CityEnvironmentalSnapshot;
@@ -78,23 +79,23 @@ export const LifestyleReprogrammer: React.FC<LifestyleReprogrammerProps> = ({
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch('/api/ai/reprogram', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const result = await postJsonWithRetry<{ recommendations: LifestyleRecommendation[] }>(
+        '/api/ai/reprogram',
+        {
           cityId: snapshot.cityId,
           lat: snapshot.lat,
           lng: snapshot.lng,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || 'Unable to generate custom AI routines right now.');
-      } else if (Array.isArray(data.recommendations) && data.recommendations.length > 0) {
-        setAiRoutines(data.recommendations);
+        },
+        { timeoutMs: 25000, retries: 1 }
+      );
+      if (!result.ok || !result.data) {
+        setError(result.error || 'Unable to generate custom AI routines right now.');
+      } else if (
+        Array.isArray(result.data.recommendations) &&
+        result.data.recommendations.length > 0
+      ) {
+        setAiRoutines(result.data.recommendations);
       }
-    } catch {
-      setError('Network error reaching AI Lifestyle Reprogrammer.');
     } finally {
       setLoading(false);
     }

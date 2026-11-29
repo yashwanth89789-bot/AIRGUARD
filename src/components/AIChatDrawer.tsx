@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ExternalLink, MapPin, Send, X } from 'lucide-react';
 import type { CityEnvironmentalSnapshot, GroundingPlaceSource } from '../types/airguard';
+import { postJsonWithRetry } from '../utils/apiClient';
 
 interface AIChatDrawerProps {
   isOpen: boolean;
@@ -57,36 +58,39 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
     setLoading(true);
 
     try {
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      const headers: Record<string, string> = {};
       if (authToken) headers.Authorization = `Bearer ${authToken}`;
 
-      const res = await fetch('/api/ai/chat', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
+      const result = await postJsonWithRetry<{
+        reply: string;
+        groundingSources?: GroundingPlaceSource[];
+      }>(
+        '/api/ai/chat',
+        {
           question: trimmed,
           cityId: snapshot.cityId,
           lat: snapshot.lat,
           lng: snapshot.lng,
           history: nextMessages.map((m) => ({ role: m.role, content: m.content })),
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || 'AI Assistant could not respond right now.');
+        },
+        { headers, timeoutMs: 25000, retries: 1 }
+      );
+
+      if (!result.ok || !result.data) {
+        setError(result.error || 'AI Assistant could not respond right now.');
       } else {
         setMessages((prev) => [
           ...prev,
           {
             id: `a-${Date.now()}`,
             role: 'assistant',
-            content: data.reply,
-            groundingSources: Array.isArray(data.groundingSources) ? data.groundingSources : undefined,
+            content: result.data!.reply,
+            groundingSources: Array.isArray(result.data!.groundingSources)
+              ? result.data!.groundingSources
+              : undefined,
           },
         ]);
       }
-    } catch {
-      setError('Network error communicating with AIRGUARD AI assistant.');
     } finally {
       setLoading(false);
     }

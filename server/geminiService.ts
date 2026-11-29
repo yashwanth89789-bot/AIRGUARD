@@ -18,6 +18,7 @@ function getGeminiClient(): GoogleGenAI {
   return new GoogleGenAI({
     apiKey,
     httpOptions: {
+      timeout: 16000,
       headers: {
         'User-Agent': 'aistudio-build',
       },
@@ -27,6 +28,20 @@ function getGeminiClient(): GoogleGenAI {
 
 const briefingCache = new Map<string, { expiresAt: number; data: CityVoiceBriefing }>();
 const inFlightBriefings = new Map<string, Promise<CityVoiceBriefing>>();
+const placesCache = new Map<string, { expiresAt: number; data: GroundedPlaceExploration }>();
+const inFlightPlaces = new Map<string, Promise<GroundedPlaceExploration>>();
+
+function isNonRetryableGeminiError(err: unknown): boolean {
+  const raw = err instanceof Error ? err.message : '';
+  return (
+    raw.includes('GEMINI_API_KEY') ||
+    raw.includes('429') ||
+    raw.includes('RESOURCE_EXHAUSTED') ||
+    raw.includes('403') ||
+    raw.includes('PERMISSION_DENIED') ||
+    raw.includes('API_KEY_INVALID')
+  );
+}
 
 export async function generateCityVoiceBriefing(
   snapshot: CityEnvironmentalSnapshot
@@ -280,64 +295,145 @@ SCIENTIFIC & SAFETY GUARDRAILS:
     .map((m) => `${m.role === 'user' ? 'User' : 'AIRGUARD'}: ${m.content}`)
     .join('\n');
 
-  const response = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
-    contents: `${recentHistory ? `Prior context:\n${recentHistory}\n\n` : ''}User question: ${question}`,
-    config: {
-      systemInstruction: `You are AIRGUARD AI, an autonomous environmental survival intelligence combining atmospheric science, indoor air defense, family protection, and low-emission lifestyle strategy.\n${knowledgeContext}`,
-      tools: [{ googleMaps: {} }],
-      toolConfig: {
-        retrievalConfig: {
-          latLng: {
-            latitude: snapshot.lat,
-            longitude: snapshot.lng,
+  const contents = `${recentHistory ? `Prior context:\n${recentHistory}\n\n` : ''}User question: ${question}`;
+  const systemInstruction = `You are AIRGUARD AI, an autonomous environmental survival intelligence combining atmospheric science, indoor air defense, family protection, and low-emission lifestyle strategy.\n${knowledgeContext}`;
+  const needsMapsGrounding =
+    /(park|route|transit|metro|bus|rail|station|clinic|hospital|near|where|corridor|zone|place|map|lake|green)/i.test(
+      question
+    );
+
+  if (needsMapsGrounding) {
+    try {
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents,
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          systemInstruction,
+          tools: [{ googleMaps: {} }],
+          toolConfig: {
+            retrievalConfig: {
+              latLng: {
+                latitude: snapshot.lat,
+                longitude: snapshot.lng,
+              },
+            },
           },
         },
-      },
-    },
-  });
+      });
 
-  return {
-    reply: (response.text ?? 'Unable to generate a response right now.').trim(),
-    groundingSources: extractMapsGroundingSources(response as never),
-  };
+      return {
+        reply: (response.text ?? 'Unable to generate a response right now.').trim(),
+        groundingSources: extractMapsGroundingSources(response as never),
+      };
+    } catch (err) {
+      if (isNonRetryableGeminiError(err)) {
+        throw err;
+      }
+      // Fall through to fast telemetry-grounded response if Maps tool times out or fails transiently
+    }
+  }
+
+  let lastErr: unknown = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents,
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          systemInstruction,
+        },
+      });
+      return {
+        reply: (response.text ?? 'Unable to generate a response right now.').trim(),
+        groundingSources: [],
+      };
+    } catch (err) {
+      lastErr = err;
+      if (isNonRetryableGeminiError(err)) {
+        throw err;
+      }
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 400));
+      }
+    }
+  }
+  throw lastErr;
 }
 
 export async function exploreGroundedPlaces(params: {
   query: string;
   snapshot: CityEnvironmentalSnapshot;
 }): Promise<GroundedPlaceExploration> {
-  const ai = getGeminiClient();
   const { query, snapshot } = params;
+  const cacheKey = `${snapshot.cityId}:${snapshot.lat.toFixed(2)}:${snapshot.lng.toFixed(2)}:${query.trim().toLowerCase()}`;
+  const cached = placesCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data;
+  }
 
-  const prompt = `Find relevant real-world locations in ${snapshot.cityName}, ${snapshot.country} (around latitude ${snapshot.lat}, longitude ${snapshot.lng}) for the environmental survival request: "${query}".
+  const existing = inFlightPlaces.get(cacheKey);
+  if (existing) {
+    return existing;
+  }
+
+  const work = (async (): Promise<GroundedPlaceExploration> => {
+    const ai = getGeminiClient();
+
+    const prompt = `Find relevant real-world locations in ${snapshot.cityName}, ${snapshot.country} (around latitude ${snapshot.lat}, longitude ${snapshot.lng}) for the environmental survival request: "${query}".
 Current conditions: AQI ${snapshot.pollutants.aqi}, PM2.5 ${snapshot.pollutants.pm25} ug/m3, Wind ${snapshot.weather.windSpeedKmh} km/h ${snapshot.weather.windCardinal}.
 
 Provide a concise, practical overview (3-5 bullet points or short paragraphs) explaining how these real places fit today's air quality conditions (for example: lower-exposure green breathing zones, low-emission transit hubs, or nearby medical/respiratory facilities if requested). Do not invent coordinates or place names—rely strictly on Google Maps grounding results.`;
 
-  const response = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
-    contents: prompt,
-    config: {
-      systemInstruction:
-        'You are AIRGUARD Geospatial Intelligence. Always ground local place recommendations via Google Maps near the provided coordinates and tailor advice to current AQI and wind conditions.',
-      tools: [{ googleMaps: {} }],
-      toolConfig: {
-        retrievalConfig: {
-          latLng: {
-            latitude: snapshot.lat,
-            longitude: snapshot.lng,
+    let lastErr: unknown = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const response = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: prompt,
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            systemInstruction:
+              'You are AIRGUARD Geospatial Intelligence. Always ground local place recommendations via Google Maps near the provided coordinates and tailor advice to current AQI and wind conditions.',
+            tools: [{ googleMaps: {} }],
+            toolConfig: {
+              retrievalConfig: {
+                latLng: {
+                  latitude: snapshot.lat,
+                  longitude: snapshot.lng,
+                },
+              },
+            },
           },
-        },
-      },
-    },
-  });
+        });
 
-  return {
-    query,
-    summary: (response.text ?? 'No grounded locations found for this query.').trim(),
-    groundingSources: extractMapsGroundingSources(response as never),
-    answeredAtIso: new Date().toISOString(),
-  };
+        const result: GroundedPlaceExploration = {
+          query,
+          summary: (response.text ?? 'No grounded locations found for this query.').trim(),
+          groundingSources: extractMapsGroundingSources(response as never),
+          answeredAtIso: new Date().toISOString(),
+        };
+        placesCache.set(cacheKey, { expiresAt: Date.now() + 10 * 60 * 1000, data: result });
+        return result;
+      } catch (err) {
+        lastErr = err;
+        if (isNonRetryableGeminiError(err)) {
+          throw err;
+        }
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 400));
+        }
+      }
+    }
+    throw lastErr;
+  })();
+
+  inFlightPlaces.set(cacheKey, work);
+  try {
+    return await work;
+  } finally {
+    inFlightPlaces.delete(cacheKey);
+  }
 }
 

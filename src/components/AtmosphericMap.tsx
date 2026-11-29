@@ -30,6 +30,7 @@ import type {
   GroundedPlaceExploration,
   MonitoringStation,
 } from '../types/airguard';
+import { postJsonWithRetry } from '../utils/apiClient';
 import { classifyAQI } from '../utils/environmentalMath';
 
 interface AtmosphericMapProps {
@@ -522,30 +523,22 @@ export const AtmosphericMap: React.FC<AtmosphericMapProps> = ({ snapshot, report
     setPlaceQuery(trimmed);
 
     try {
-      const res = await fetch('/api/ai/explore-places', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const result = await postJsonWithRetry<GroundedPlaceExploration>(
+        '/api/ai/explore-places',
+        {
           query: trimmed,
           cityId: snapshot.cityId === 'custom-gps' ? undefined : snapshot.cityId,
           lat: snapshot.lat,
           lng: snapshot.lng,
           customName: snapshot.cityName,
-        }),
-      });
-      if (res.status === 429) {
-        const data = await res.json().catch(() => ({}));
-        setExploreError(data.error || 'Rate limit reached. Please retry shortly.');
+        },
+        { timeoutMs: 25000, retries: 1 }
+      );
+      if (!result.ok || !result.data) {
+        setExploreError(result.error || 'Unable to query Google Maps Grounding right now.');
         return;
       }
-      const data = await res.json();
-      if (!res.ok) {
-        setExploreError(data.error || 'Unable to query Google Maps Grounding right now.');
-        return;
-      }
-      setExploration(data as GroundedPlaceExploration);
-    } catch {
-      setExploreError('Network error reaching grounded place intelligence.');
+      setExploration(result.data);
     } finally {
       setExploreLoading(false);
     }

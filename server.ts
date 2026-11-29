@@ -84,6 +84,9 @@ function formatGeminiError(err: unknown): { status: number; message: string } {
   if (raw.includes('403') || raw.includes('PERMISSION_DENIED') || raw.includes('API_KEY_INVALID')) {
     return { status: 403, message: 'Gemini API key was rejected. Check Settings > Secrets.' };
   }
+  if (raw.includes('timeout') || raw.includes('Timeout') || raw.includes('AbortError') || raw.includes('aborted')) {
+    return { status: 504, message: 'AI service timed out waiting for a response. Please retry.' };
+  }
   return { status: 502, message: 'Unable to reach AI service right now. Please try again.' };
 }
 
@@ -616,11 +619,14 @@ async function startServer() {
   }
 
   const port = Number(process.env.PORT) || 3000;
-  app.listen(port, '0.0.0.0', () => {
+  const server = app.listen(port, '0.0.0.0', () => {
     console.log(`AIRGUARD AI command server running at http://localhost:${port}`);
     // Pre-warm default city telemetry cache asynchronously right after startup
     void getCityEnvironmentalSnapshot({ cityId: 'hyderabad' }).catch(() => {});
   });
+  // Keep Node HTTP keep-alive longer than reverse-proxy/Cloud Run timeouts to avoid 502 socket resets
+  server.keepAliveTimeout = 65000;
+  server.headersTimeout = 66000;
 }
 
 startServer().catch((err) => {

@@ -16,6 +16,7 @@ import type {
   TrackedActivity,
   UserAccount,
 } from './types/airguard';
+import { postJsonWithRetry } from './utils/apiClient';
 import {
   buildBaselineCitySnapshot,
   buildFamilyGuidance,
@@ -168,25 +169,19 @@ export default function App() {
     setBriefingLoading(true);
     setBriefingError(null);
     try {
-      const res = await fetch('/api/ai/briefing', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(
-          geo ? { lat: geo.lat, lng: geo.lng, customName: geo.label } : { cityId }
-        ),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setBriefingError(data.error || 'AI briefing unavailable.');
+      const result = await postJsonWithRetry<CityVoiceBriefing>(
+        '/api/ai/briefing',
+        geo ? { lat: geo.lat, lng: geo.lng, customName: geo.label } : { cityId },
+        { timeoutMs: 25000, retries: 1 }
+      );
+      if (!result.ok || !result.data) {
+        setBriefingError(result.error || 'AI briefing unavailable.');
       } else {
-        const parsed = data as CityVoiceBriefing;
-        setBriefing(parsed);
+        setBriefing(result.data);
         if (!geo) {
-          writeCachedItem(`airguard_briefing_v1_${cityId}`, parsed);
+          writeCachedItem(`airguard_briefing_v1_${cityId}`, result.data);
         }
       }
-    } catch {
-      setBriefingError('Unable to reach AI briefing endpoint.');
     } finally {
       setBriefingLoading(false);
     }
