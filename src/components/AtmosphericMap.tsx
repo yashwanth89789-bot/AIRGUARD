@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   APILoadingStatus,
   APIProvider,
@@ -17,7 +17,6 @@ import {
   ExternalLink,
   Flame,
   Layers,
-  MapPin,
   Navigation,
   Search,
   Sparkles,
@@ -32,6 +31,7 @@ import type {
 } from '../types/airguard';
 import { postJsonWithRetry } from '../utils/apiClient';
 import { classifyAQI } from '../utils/environmentalMath';
+import { FallbackDispersionGrid } from './FallbackDispersionGrid';
 
 interface AtmosphericMapProps {
   snapshot: CityEnvironmentalSnapshot;
@@ -108,6 +108,9 @@ interface MapViewportProps {
     markerEl: google.maps.marker.AdvancedMarkerElement | null
   ) => void;
   selectedMarkerEl: google.maps.marker.AdvancedMarkerElement | null;
+  advancedMarkersAvailable: boolean;
+  onReportMapError: (reason: string) => void;
+  onReportMapIdUnavailable: () => void;
   onRegisterControls: (controls: {
     fitAll: () => void;
     focusPoint: (lat: number, lng: number, zoom?: number) => void;
@@ -127,6 +130,9 @@ const GoogleMapViewport: React.FC<MapViewportProps> = ({
   inspected,
   onSelectInspected,
   selectedMarkerEl,
+  advancedMarkersAvailable,
+  onReportMapError,
+  onReportMapIdUnavailable,
   onRegisterControls,
 }) => {
   const map = useMap();
@@ -135,8 +141,28 @@ const GoogleMapViewport: React.FC<MapViewportProps> = ({
   useEffect(() => {
     if (apiStatus === APILoadingStatus.AUTH_FAILURE) {
       window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+      onReportMapError('Google Maps authentication or quota limit reached.');
+    } else if (apiStatus === APILoadingStatus.FAILED) {
+      onReportMapError('Google Maps failed to load.');
     }
-  }, [apiStatus]);
+  }, [apiStatus, onReportMapError]);
+
+  useEffect(() => {
+    if (!map || typeof map.getMapCapabilities !== 'function') return;
+    const syncCapabilities = () => {
+      try {
+        const caps = map.getMapCapabilities();
+        if (caps && caps.isAdvancedMarkersAvailable === false) {
+          onReportMapIdUnavailable();
+        }
+      } catch {
+        // Ignore if map capabilities API is unavailable
+      }
+    };
+    syncCapabilities();
+    const listener = map.addListener('mapcapabilities_changed', syncCapabilities);
+    return () => listener.remove();
+  }, [map, onReportMapIdUnavailable]);
 
   const fitCityBounds = useCallback(() => {
     if (!map || typeof google === 'undefined' || !google.maps?.LatLngBounds) return;
@@ -210,18 +236,55 @@ const GoogleMapViewport: React.FC<MapViewportProps> = ({
             strokeWeight: 1.25,
             fillColor: meta.accentHex,
             fillOpacity: 0.14,
-            clickable: false,
+            clickable: !advancedMarkersAvailable,
           });
+          if (!advancedMarkersAvailable) {
+            circle.addListener('click', () => {
+              onSelectInspected({ kind: 'station', id: st.id, data: st }, null);
+            });
+          }
           circles.push(circle);
         });
       }
+    }
+
+    // If Map ID config is unavailable for Advanced Markers, add clickable Circle nodes so stations remain selectable
+    if (!advancedMarkersAvailable && google.maps.Circle && showStations) {
+      snapshot.stations.forEach((st) => {
+        const meta = classifyAQI(st.aqi);
+        const node = new google.maps.Circle({
+          map,
+          center: { lat: st.lat, lng: st.lng },
+          radius: 480,
+          strokeColor: '#FFFFFF',
+          strokeOpacity: 0.9,
+          strokeWeight: 1.5,
+          fillColor: meta.accentHex,
+          fillOpacity: 0.9,
+          clickable: true,
+          zIndex: 60,
+        });
+        node.addListener('click', () => {
+          onSelectInspected({ kind: 'station', id: st.id, data: st }, null);
+        });
+        circles.push(node);
+      });
     }
 
     return () => {
       map.overlayMapTypes.clear();
       circles.forEach((c) => c.setMap(null));
     };
-  }, [map, showPlumes, googleAqAvailable, aqTileType, snapshot.stations]);
+  }, [
+    map,
+    showPlumes,
+    showStations,
+    googleAqAvailable,
+    aqTileType,
+    snapshot.stations,
+    advancedMarkersAvailable,
+    onSelectInspected,
+  ]);
 
   const sortedStations = useMemo(
     () =>
@@ -274,7 +337,8 @@ const GoogleMapViewport: React.FC<MapViewportProps> = ({
         internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
         onClick={() => onSelectInspected(null, null)}
       >
-        {showStations &&
+        {advancedMarkersAvailable &&
+          showStations &&
           sortedStations.map(({ st, zIndex }) => {
             const meta = classifyAQI(st.aqi);
             const isSelected = inspected?.id === st.id;
@@ -299,7 +363,8 @@ const GoogleMapViewport: React.FC<MapViewportProps> = ({
             );
           })}
 
-        {showHotspots &&
+        {advancedMarkersAvailable &&
+          showHotspots &&
           sortedHotspots.map(({ h, id, zIndex }) => {
             const isSelected = inspected?.id === id;
             return (
@@ -325,7 +390,8 @@ const GoogleMapViewport: React.FC<MapViewportProps> = ({
             );
           })}
 
-        {showReports &&
+        {advancedMarkersAvailable &&
+          showReports &&
           sortedReports.map(({ r, lat, lng, zIndex }) => {
             const isSelected = inspected?.id === r.id;
             const isClean = r.category === 'Clean Corridor';
@@ -433,12 +499,64 @@ export const AtmosphericMap: React.FC<AtmosphericMapProps> = ({ snapshot, report
   } | null>(null);
 
   const [googleAq, setGoogleAq] = useState<GoogleAirQualitySummary | null>(null);
+  const [mapsLoadError, setMapsLoadError] = useState<string | null>(() => {
+    const win = window as Window & { __airguardGmpMapError?: string | null };
+    return win.__airguardGmpMapError ?? null;
+  });
+  const [advancedMarkersAvailable, setAdvancedMarkersAvailable] = useState<boolean>(() => {
+    const win = window as Window & { __airguardGmpMapIdUnavailable?: boolean };
+    return !win.__airguardGmpMapIdUnavailable;
+  });
+  const [mapAttempt, setMapAttempt] = useState(0);
+  const mapContainerRef = useRef<HTMLDivElement | null>(null);
 
   // Grounding Explorer state
   const [placeQuery, setPlaceQuery] = useState('');
   const [exploration, setExploration] = useState<GroundedPlaceExploration | null>(null);
   const [exploreLoading, setExploreLoading] = useState(false);
   const [exploreError, setExploreError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const onMapError = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ reason?: string }>).detail;
+      setMapsLoadError(detail?.reason || 'Google Maps basemap is temporarily unavailable.');
+    };
+    const onMapIdUnavailable = () => {
+      setAdvancedMarkersAvailable(false);
+    };
+    window.addEventListener('gmp-map-error', onMapError);
+    window.addEventListener('gmp-mapid-unavailable', onMapIdUnavailable);
+    return () => {
+      window.removeEventListener('gmp-map-error', onMapError);
+      window.removeEventListener('gmp-mapid-unavailable', onMapIdUnavailable);
+    };
+  }, []);
+
+  // Watch for Google Maps' built-in error overlay (.gm-err-container) and replace with interactive dispersion grid
+  useEffect(() => {
+    const el = mapContainerRef.current;
+    if (!el || !mapsApiKey || mapsLoadError) return;
+
+    const checkOverlay = () => {
+      if (
+        el.querySelector('.gm-err-container') ||
+        el.textContent?.includes("This page can't load Google Maps correctly") ||
+        el.textContent?.includes('Do you own this website?')
+      ) {
+        window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+        setMapsLoadError('Google Maps basemap temporarily unavailable due to API quota or key configuration.');
+      }
+    };
+
+    checkOverlay();
+    const observer = new MutationObserver(checkOverlay);
+    observer.observe(el, { childList: true, subtree: true });
+    const timer = setTimeout(checkOverlay, 2500);
+    return () => {
+      observer.disconnect();
+      clearTimeout(timer);
+    };
+  }, [mapsApiKey, mapsLoadError, mapAttempt]);
 
   useEffect(() => {
     if (mapsApiKey) return;
@@ -686,6 +804,7 @@ export const AtmosphericMap: React.FC<AtmosphericMapProps> = ({ snapshot, report
       {/* Google Map Canvas Container (Explicit CSS Height — CF2) */}
       <div className="overflow-hidden rounded-lg border border-slate-800 bg-[#090E16]">
         <div
+          ref={mapContainerRef}
           data-testid="google-atmospheric-map"
           className="relative h-[380px] w-full sm:h-[440px]"
         >
@@ -693,18 +812,38 @@ export const AtmosphericMap: React.FC<AtmosphericMapProps> = ({ snapshot, report
             <div className="flex h-full w-full items-center justify-center text-xs text-slate-400">
               Initializing Google Maps Platform runtime...
             </div>
-          ) : !mapsApiKey ? (
-            <div className="flex h-full w-full flex-col items-center justify-center p-6 text-center">
-              <MapPin className="h-7 w-7 text-cyan-400 mb-2" aria-hidden="true" />
-              <div className="text-sm font-medium text-white">
-                Google Maps API Key Not Loaded Yet
-              </div>
-              <p className="mt-1 max-w-md text-xs text-slate-400">
-                Restart the development server after provisioning Google Maps Platform so the runtime environment injects the API key.
-              </p>
-            </div>
+          ) : !mapsApiKey || mapsLoadError ? (
+            <FallbackDispersionGrid
+              snapshot={snapshot}
+              reports={reports}
+              showPlumes={showPlumes}
+              showStations={showStations}
+              showHotspots={showHotspots}
+              showReports={showReports}
+              inspectedId={inspected?.id ?? null}
+              noticeText={
+                mapsLoadError
+                  ? 'Interactive Sensor Dispersion Grid · Live telemetry active (Google Maps basemap temporarily unavailable)'
+                  : 'Interactive Sensor Dispersion Grid · Live telemetry active (Google Maps API key not configured)'
+              }
+              onSelectItem={(item) => {
+                setInspected(item);
+                setSelectedMarkerEl(null);
+              }}
+              onRetryMaps={() => {
+                const win = window as Window & {
+                  __airguardGmpMapError?: string | null;
+                  __airguardGmpMapIdUnavailable?: boolean;
+                };
+                win.__airguardGmpMapError = null;
+                win.__airguardGmpMapIdUnavailable = false;
+                setMapsLoadError(null);
+                setAdvancedMarkersAvailable(true);
+                setMapAttempt((n) => n + 1);
+              }}
+            />
           ) : (
-            <APIProvider apiKey={mapsApiKey} libraries={['marker']} language="en">
+            <APIProvider key={mapAttempt} apiKey={mapsApiKey} libraries={['marker']} language="en">
               <GoogleMapViewport
                 snapshot={snapshot}
                 reports={reports}
@@ -718,6 +857,9 @@ export const AtmosphericMap: React.FC<AtmosphericMapProps> = ({ snapshot, report
                 inspected={inspected}
                 onSelectInspected={handleSelectInspected}
                 selectedMarkerEl={selectedMarkerEl}
+                advancedMarkersAvailable={advancedMarkersAvailable}
+                onReportMapError={(reason) => setMapsLoadError(reason)}
+                onReportMapIdUnavailable={() => setAdvancedMarkersAvailable(false)}
                 onRegisterControls={registerControls}
               />
             </APIProvider>

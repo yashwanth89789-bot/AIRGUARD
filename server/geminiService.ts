@@ -18,7 +18,7 @@ function getGeminiClient(): GoogleGenAI {
   return new GoogleGenAI({
     apiKey,
     httpOptions: {
-      timeout: 16000,
+      timeout: 10000,
       headers: {
         'User-Agent': 'aistudio-build',
       },
@@ -26,30 +26,117 @@ function getGeminiClient(): GoogleGenAI {
   });
 }
 
+const BRIEFING_TTL_MS = 30 * 60 * 1000;
+const COOLDOWN_TTL_MS = 5 * 60 * 1000;
 const briefingCache = new Map<string, { expiresAt: number; data: CityVoiceBriefing }>();
 const inFlightBriefings = new Map<string, Promise<CityVoiceBriefing>>();
 const placesCache = new Map<string, { expiresAt: number; data: GroundedPlaceExploration }>();
 const inFlightPlaces = new Map<string, Promise<GroundedPlaceExploration>>();
 
-function isNonRetryableGeminiError(err: unknown): boolean {
+let primaryModelCooldownUntil = 0;
+let mapsToolCooldownUntil = 0;
+
+function isAuthOrConfigError(err: unknown): boolean {
   const raw = err instanceof Error ? err.message : '';
   return (
     raw.includes('GEMINI_API_KEY') ||
-    raw.includes('429') ||
-    raw.includes('RESOURCE_EXHAUSTED') ||
-    raw.includes('403') ||
+    raw.includes('API_KEY_INVALID') ||
     raw.includes('PERMISSION_DENIED') ||
-    raw.includes('API_KEY_INVALID')
+    raw.includes('403')
   );
 }
 
+function isQuotaError(err: unknown): boolean {
+  const raw = err instanceof Error ? err.message : '';
+  return raw.includes('429') || raw.includes('RESOURCE_EXHAUSTED');
+}
+
+function isFallbackEligibleError(err: unknown): boolean {
+  if (isAuthOrConfigError(err)) return false;
+  const raw = err instanceof Error ? err.message : '';
+  const name = err instanceof Error ? err.name : '';
+  return (
+    isQuotaError(err) ||
+    raw.includes('503') ||
+    raw.includes('UNAVAILABLE') ||
+    raw.includes('high demand') ||
+    raw.includes('timeout') ||
+    raw.includes('Timeout') ||
+    raw.includes('timed out') ||
+    raw.includes('aborted') ||
+    raw.includes('DEADLINE_EXCEEDED') ||
+    raw.includes('fetch failed') ||
+    name === 'AbortError'
+  );
+}
+
+function isNonRetryableGeminiError(err: unknown): boolean {
+  const raw = err instanceof Error ? err.message : '';
+  return isAuthOrConfigError(err) || isQuotaError(err);
+}
+
+async function generateWithModelFallback(
+  ai: GoogleGenAI,
+  params: {
+    contents: string;
+    systemInstruction?: string;
+    responseMimeType?: string;
+    responseSchema?: unknown;
+    tools?: Array<Record<string, unknown>>;
+    toolConfig?: Record<string, unknown>;
+  }
+) {
+  const buildConfig = (model: string) => {
+    const cfg: Record<string, unknown> = {};
+    if (model === 'gemini-4-hydrogen') {
+      cfg.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+    }
+    if (params.systemInstruction) cfg.systemInstruction = params.systemInstruction;
+    if (params.responseMimeType) cfg.responseMimeType = params.responseMimeType;
+    if (params.responseSchema) cfg.responseSchema = params.responseSchema;
+    if (params.tools) cfg.tools = params.tools;
+    if (params.toolConfig) cfg.toolConfig = params.toolConfig;
+    return cfg;
+  };
+
+  if (Date.now() < primaryModelCooldownUntil) {
+    return await ai.models.generateContent({
+      model: 'gemini-3.1-flash-lite',
+      contents: params.contents,
+      config: buildConfig('gemini-3.1-flash-lite') as never,
+    });
+  }
+
+  try {
+    return await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: params.contents,
+      config: buildConfig('gemini-4-hydrogen') as never,
+    });
+  } catch (err) {
+    if (!isFallbackEligibleError(err)) {
+      throw err;
+    }
+    primaryModelCooldownUntil = Date.now() + COOLDOWN_TTL_MS;
+    // Fallback to gemini-3.1-flash-lite if gemini-4-hydrogen hits quota, high demand, or timeout
+    return await ai.models.generateContent({
+      model: 'gemini-3.1-flash-lite',
+      contents: params.contents,
+      config: buildConfig('gemini-3.1-flash-lite') as never,
+    });
+  }
+}
+
 export async function generateCityVoiceBriefing(
-  snapshot: CityEnvironmentalSnapshot
+  snapshot: CityEnvironmentalSnapshot,
+  forceRefresh = false
 ): Promise<CityVoiceBriefing> {
-  const cacheKey = `${snapshot.cityId}:${snapshot.pollutants.aqi}`;
-  const cached = briefingCache.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached.data;
+  const cacheKey = snapshot.cityId;
+  if (!forceRefresh) {
+    const cached = briefingCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.data;
+    }
   }
 
   const existing = inFlightBriefings.get(cacheKey);
@@ -79,39 +166,35 @@ Never diagnose medical conditions or claim indoor plants remove PM2.5.`;
   let lastErr: unknown = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const response = await generateWithModelFallback(ai, {
         contents: prompt,
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          systemInstruction:
-            'You are AIRGUARD City Voice, an atmospheric scientist speaking calmly and concisely as the living city. Be accurate, non-alarmist, and practical.',
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              greeting: { type: Type.STRING },
-              atmosphereSummary: { type: Type.STRING },
-              causeExplanation: { type: Type.STRING },
-              vulnerableGroups: { type: Type.STRING },
-              familyActionPlan: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-              },
-              everydayChoices: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-              },
+        systemInstruction:
+          'You are AIRGUARD City Voice, an atmospheric scientist speaking calmly and concisely as the living city. Be accurate, non-alarmist, and practical.',
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            greeting: { type: Type.STRING },
+            atmosphereSummary: { type: Type.STRING },
+            causeExplanation: { type: Type.STRING },
+            vulnerableGroups: { type: Type.STRING },
+            familyActionPlan: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
             },
-            required: [
-              'greeting',
-              'atmosphereSummary',
-              'causeExplanation',
-              'vulnerableGroups',
-              'familyActionPlan',
-              'everydayChoices',
-            ],
+            everydayChoices: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+            },
           },
+          required: [
+            'greeting',
+            'atmosphereSummary',
+            'causeExplanation',
+            'vulnerableGroups',
+            'familyActionPlan',
+            'everydayChoices',
+          ],
         },
       });
 
@@ -137,12 +220,15 @@ Never diagnose medical conditions or claim indoor plants remove PM2.5.`;
         familyActionPlan: parsed.familyActionPlan ?? [],
         everydayChoices: parsed.everydayChoices ?? [],
       };
-      briefingCache.set(cacheKey, { expiresAt: Date.now() + 10 * 60 * 1000, data: result });
+      briefingCache.set(cacheKey, { expiresAt: Date.now() + BRIEFING_TTL_MS, data: result });
       return result;
     } catch (err) {
       lastErr = err;
+      if (isNonRetryableGeminiError(err)) {
+        throw err;
+      }
       if (attempt === 0) {
-        await new Promise((r) => setTimeout(r, 500));
+        await new Promise((r) => setTimeout(r, 400));
       }
     }
   }
@@ -176,41 +262,37 @@ Each recommendation MUST include all 5 required dimensions:
 5. difficultyAndCost (e.g., "Low effort · Zero cost")
 And realistic estimatedCo2eKgPerMonth (number).`;
 
-  const response = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
+  const response = await generateWithModelFallback(ai, {
     contents: prompt,
-    config: {
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-      systemInstruction:
-        'You are an urban sustainability strategist. Return realistic, evidence-based household routines with honest impact estimates.',
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.ARRAY,
-        items: {
-          type: Type.OBJECT,
-          properties: {
-            id: { type: Type.STRING },
-            category: { type: Type.STRING },
-            title: { type: Type.STRING },
-            whatToChange: { type: Type.STRING },
-            whyItMatters: { type: Type.STRING },
-            environmentalImpact: { type: Type.STRING },
-            householdBenefit: { type: Type.STRING },
-            difficultyAndCost: { type: Type.STRING },
-            estimatedCo2eKgPerMonth: { type: Type.NUMBER },
-          },
-          required: [
-            'id',
-            'category',
-            'title',
-            'whatToChange',
-            'whyItMatters',
-            'environmentalImpact',
-            'householdBenefit',
-            'difficultyAndCost',
-            'estimatedCo2eKgPerMonth',
-          ],
+    systemInstruction:
+      'You are an urban sustainability strategist. Return realistic, evidence-based household routines with honest impact estimates.',
+    responseMimeType: 'application/json',
+    responseSchema: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          id: { type: Type.STRING },
+          category: { type: Type.STRING },
+          title: { type: Type.STRING },
+          whatToChange: { type: Type.STRING },
+          whyItMatters: { type: Type.STRING },
+          environmentalImpact: { type: Type.STRING },
+          householdBenefit: { type: Type.STRING },
+          difficultyAndCost: { type: Type.STRING },
+          estimatedCo2eKgPerMonth: { type: Type.NUMBER },
         },
+        required: [
+          'id',
+          'category',
+          'title',
+          'whatToChange',
+          'whyItMatters',
+          'environmentalImpact',
+          'householdBenefit',
+          'difficultyAndCost',
+          'estimatedCo2eKgPerMonth',
+        ],
       },
     },
   });
@@ -302,21 +384,17 @@ SCIENTIFIC & SAFETY GUARDRAILS:
       question
     );
 
-  if (needsMapsGrounding) {
+  if (needsMapsGrounding && Date.now() >= mapsToolCooldownUntil) {
     try {
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const response = await generateWithModelFallback(ai, {
         contents,
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          systemInstruction,
-          tools: [{ googleMaps: {} }],
-          toolConfig: {
-            retrievalConfig: {
-              latLng: {
-                latitude: snapshot.lat,
-                longitude: snapshot.lng,
-              },
+        systemInstruction,
+        tools: [{ googleMaps: {} }],
+        toolConfig: {
+          retrievalConfig: {
+            latLng: {
+              latitude: snapshot.lat,
+              longitude: snapshot.lng,
             },
           },
         },
@@ -327,23 +405,22 @@ SCIENTIFIC & SAFETY GUARDRAILS:
         groundingSources: extractMapsGroundingSources(response as never),
       };
     } catch (err) {
-      if (isNonRetryableGeminiError(err)) {
+      if (isAuthOrConfigError(err)) {
         throw err;
       }
-      // Fall through to fast telemetry-grounded response if Maps tool times out or fails transiently
+      if (isQuotaError(err)) {
+        mapsToolCooldownUntil = Date.now() + COOLDOWN_TTL_MS;
+      }
+      // Fall through to fast telemetry-grounded Gemini response if Google Maps tool is rate-limited or unavailable
     }
   }
 
   let lastErr: unknown = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const response = await generateWithModelFallback(ai, {
         contents,
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          systemInstruction,
-        },
+        systemInstruction,
       });
       return {
         reply: (response.text ?? 'Unable to generate a response right now.').trim(),
@@ -386,23 +463,44 @@ Current conditions: AQI ${snapshot.pollutants.aqi}, PM2.5 ${snapshot.pollutants.
 
 Provide a concise, practical overview (3-5 bullet points or short paragraphs) explaining how these real places fit today's air quality conditions (for example: lower-exposure green breathing zones, low-emission transit hubs, or nearby medical/respiratory facilities if requested). Do not invent coordinates or place names—rely strictly on Google Maps grounding results.`;
 
+    const runTelemetryPlaceFallback = async (): Promise<GroundedPlaceExploration> => {
+      const fallbackPrompt = `Provide practical environmental survival guidance for "${query}" in ${snapshot.cityName}, ${snapshot.country} (around ${snapshot.lat.toFixed(3)}, ${snapshot.lng.toFixed(3)}).
+Current conditions: AQI ${snapshot.pollutants.aqi}, PM2.5 ${snapshot.pollutants.pm25} ug/m3, Wind ${snapshot.weather.windSpeedKmh} km/h ${snapshot.weather.windCardinal}.
+Known monitoring sectors: ${snapshot.stations.map((s) => `${s.name} (AQI ${s.aqi})`).join(', ')}.
+Known pollution hotspots to avoid: ${snapshot.hotspots.map((h) => h.name).join(', ') || 'High-traffic arterial roads'}.
+Give 3-4 concise, practical recommendations referencing safer sector types (e.g., windward green corridors, rail/metro transit, indoor filtered clinics) without inventing unverified street addresses.`;
+      const fallbackRes = await generateWithModelFallback(ai, {
+        contents: fallbackPrompt,
+        systemInstruction:
+          'You are AIRGUARD Geospatial Intelligence. Provide concise, evidence-based location strategy using the supplied atmospheric telemetry and station readings without fabricating specific venue addresses.',
+      });
+      const result: GroundedPlaceExploration = {
+        query,
+        summary: (fallbackRes.text ?? 'No location guidance available right now.').trim(),
+        groundingSources: [],
+        answeredAtIso: new Date().toISOString(),
+      };
+      placesCache.set(cacheKey, { expiresAt: Date.now() + 10 * 60 * 1000, data: result });
+      return result;
+    };
+
+    if (Date.now() < mapsToolCooldownUntil) {
+      return runTelemetryPlaceFallback();
+    }
+
     let lastErr: unknown = null;
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        const response = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
+        const response = await generateWithModelFallback(ai, {
           contents: prompt,
-          config: {
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            systemInstruction:
-              'You are AIRGUARD Geospatial Intelligence. Always ground local place recommendations via Google Maps near the provided coordinates and tailor advice to current AQI and wind conditions.',
-            tools: [{ googleMaps: {} }],
-            toolConfig: {
-              retrievalConfig: {
-                latLng: {
-                  latitude: snapshot.lat,
-                  longitude: snapshot.lng,
-                },
+          systemInstruction:
+            'You are AIRGUARD Geospatial Intelligence. Always ground local place recommendations via Google Maps near the provided coordinates and tailor advice to current AQI and wind conditions.',
+          tools: [{ googleMaps: {} }],
+          toolConfig: {
+            retrievalConfig: {
+              latLng: {
+                latitude: snapshot.lat,
+                longitude: snapshot.lng,
               },
             },
           },
@@ -418,8 +516,15 @@ Provide a concise, practical overview (3-5 bullet points or short paragraphs) ex
         return result;
       } catch (err) {
         lastErr = err;
-        if (isNonRetryableGeminiError(err)) {
+        if (isAuthOrConfigError(err)) {
           throw err;
+        }
+        // If Google Maps grounding tool quota/feature is unavailable on the key, remember cooldown & fall back cleanly
+        if (isFallbackEligibleError(err)) {
+          if (isQuotaError(err)) {
+            mapsToolCooldownUntil = Date.now() + COOLDOWN_TTL_MS;
+          }
+          return runTelemetryPlaceFallback();
         }
         if (attempt === 0) {
           await new Promise((r) => setTimeout(r, 400));

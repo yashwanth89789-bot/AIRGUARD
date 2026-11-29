@@ -165,27 +165,47 @@ export default function App() {
     }
   }, []);
 
-  const fetchBriefing = useCallback(async (cityId: string, geo: { lat: number; lng: number; label: string } | null) => {
-    setBriefingLoading(true);
-    setBriefingError(null);
-    try {
-      const result = await postJsonWithRetry<CityVoiceBriefing>(
-        '/api/ai/briefing',
-        geo ? { lat: geo.lat, lng: geo.lng, customName: geo.label } : { cityId },
-        { timeoutMs: 25000, retries: 1 }
-      );
-      if (!result.ok || !result.data) {
-        setBriefingError(result.error || 'AI briefing unavailable.');
-      } else {
-        setBriefing(result.data);
-        if (!geo) {
-          writeCachedItem(`airguard_briefing_v1_${cityId}`, result.data);
+  const fetchBriefing = useCallback(
+    async (
+      cityId: string,
+      geo: { lat: number; lng: number; label: string } | null,
+      force = false
+    ) => {
+      if (!force && !geo) {
+        const cached = readCachedItem<CityVoiceBriefing>(
+          `airguard_briefing_v1_${cityId}`,
+          30 * 60 * 1000
+        );
+        if (cached) {
+          setBriefing(cached);
+          return;
         }
       }
-    } finally {
-      setBriefingLoading(false);
-    }
-  }, []);
+
+      setBriefingLoading(true);
+      setBriefingError(null);
+      try {
+        const result = await postJsonWithRetry<CityVoiceBriefing>(
+          '/api/ai/briefing',
+          geo
+            ? { lat: geo.lat, lng: geo.lng, customName: geo.label, force }
+            : { cityId, force },
+          { timeoutMs: 25000, retries: 0 }
+        );
+        if (!result.ok || !result.data) {
+          setBriefingError(result.error || 'AI briefing unavailable.');
+        } else {
+          setBriefing(result.data);
+          if (!geo) {
+            writeCachedItem(`airguard_briefing_v1_${cityId}`, result.data);
+          }
+        }
+      } finally {
+        setBriefingLoading(false);
+      }
+    },
+    []
+  );
 
   const fetchUserScopedData = useCallback(async (cityId: string, token: string | null) => {
     const headers: Record<string, string> = {};
@@ -451,126 +471,124 @@ export default function App() {
       )}
 
       <main className="mx-auto w-full max-w-[1400px] flex-1 px-4 py-6 sm:px-6 sm:py-8 space-y-8">
-        {activeTab === 'command' && (
-          <>
-            <CityVoiceHero
-              snapshot={snapshot}
-              briefing={briefing}
-              briefingLoading={briefingLoading}
-              briefingError={briefingError}
-              isSyncingLive={isRefreshing}
-              onRefreshBriefing={() => void fetchBriefing(selectedCityId, customGeo)}
-              onOpenChatWithPrompt={(prompt) => {
-                setChatPrompt(prompt);
-                setChatOpen(true);
-              }}
-            />
+        <div className={activeTab === 'command' ? 'space-y-8' : 'hidden'} aria-hidden={activeTab !== 'command'}>
+          <CityVoiceHero
+            snapshot={snapshot}
+            briefing={briefing}
+            briefingLoading={briefingLoading}
+            briefingError={briefingError}
+            isSyncingLive={isRefreshing}
+            onRefreshBriefing={() => void fetchBriefing(selectedCityId, customGeo, true)}
+            onOpenChatWithPrompt={(prompt) => {
+              setChatPrompt(prompt);
+              setChatOpen(true);
+            }}
+          />
 
-            {snapshot && ventilationPreview && (
-              <>
-                {/* 4-Panel Survival Intelligence Summary Strip */}
-                <section aria-label="Operational Survival Summary" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                  <div className="rounded-xl border border-slate-800/90 bg-[#0F1622] p-5 flex flex-col justify-between">
-                    <div>
-                      <div className="flex items-center gap-2 text-xs font-medium text-cyan-300">
-                        <Home className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Indoor Air Verdict</span>
-                      </div>
-                      <h2 className="mt-2 font-display text-base font-semibold text-white">
-                        {ventilationPreview.headline}
-                      </h2>
-                      <p className="mt-1 text-xs text-slate-400 line-clamp-2">
-                        {ventilationPreview.reasoning}
-                      </p>
+          {snapshot && ventilationPreview && (
+            <>
+              {/* 4-Panel Survival Intelligence Summary Strip */}
+              <section aria-label="Operational Survival Summary" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="rounded-xl border border-slate-800/90 bg-[#0F1622] p-5 flex flex-col justify-between">
+                  <div>
+                    <div className="flex items-center gap-2 text-xs font-medium text-cyan-300">
+                      <Home className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Indoor Air Verdict</span>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('defense')}
-                      className="mt-4 inline-flex items-center gap-1 text-xs font-medium text-cyan-300 hover:text-cyan-200 cursor-pointer"
-                    >
-                      Open Indoor Defense <ArrowRight className="h-3 w-3" />
-                    </button>
+                    <h2 className="mt-2 font-display text-base font-semibold text-white">
+                      {ventilationPreview.headline}
+                    </h2>
+                    <p className="mt-1 text-xs text-slate-400 line-clamp-2">
+                      {ventilationPreview.reasoning}
+                    </p>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('defense')}
+                    className="mt-4 inline-flex items-center gap-1 text-xs font-medium text-cyan-300 hover:text-cyan-200 cursor-pointer"
+                  >
+                    Open Indoor Defense <ArrowRight className="h-3 w-3" />
+                  </button>
+                </div>
 
-                  <div className="rounded-xl border border-slate-800/90 bg-[#0F1622] p-5 flex flex-col justify-between">
-                    <div>
-                      <div className="flex items-center gap-2 text-xs font-medium text-amber-300">
-                        <Shield className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Family Protection ({familyMembers.length})</span>
-                      </div>
-                      <h2 className="mt-2 font-display text-base font-semibold text-white">
-                        {familyMembers[0]
-                          ? `${familyMembers[0].name}: ${buildFamilyGuidance(familyMembers[0], snapshot.pollutants).statusLabel}`
-                          : 'Configure household profiles'}
-                      </h2>
-                      <p className="mt-1 text-xs text-slate-400 line-clamp-2">
-                        {familyMembers[0]
-                          ? buildFamilyGuidance(familyMembers[0], snapshot.pollutants).recommendedAction
-                          : 'Tailor school, commute, and elderly directives.'}
-                      </p>
+                <div className="rounded-xl border border-slate-800/90 bg-[#0F1622] p-5 flex flex-col justify-between">
+                  <div>
+                    <div className="flex items-center gap-2 text-xs font-medium text-amber-300">
+                      <Shield className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Family Protection ({familyMembers.length})</span>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('defense')}
-                      className="mt-4 inline-flex items-center gap-1 text-xs font-medium text-cyan-300 hover:text-cyan-200 cursor-pointer"
-                    >
-                      Manage Family Planner <ArrowRight className="h-3 w-3" />
-                    </button>
+                    <h2 className="mt-2 font-display text-base font-semibold text-white">
+                      {familyMembers[0]
+                        ? `${familyMembers[0].name}: ${buildFamilyGuidance(familyMembers[0], snapshot.pollutants).statusLabel}`
+                        : 'Configure household profiles'}
+                    </h2>
+                    <p className="mt-1 text-xs text-slate-400 line-clamp-2">
+                      {familyMembers[0]
+                        ? buildFamilyGuidance(familyMembers[0], snapshot.pollutants).recommendedAction
+                        : 'Tailor school, commute, and elderly directives.'}
+                    </p>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('defense')}
+                    className="mt-4 inline-flex items-center gap-1 text-xs font-medium text-cyan-300 hover:text-cyan-200 cursor-pointer"
+                  >
+                    Manage Family Planner <ArrowRight className="h-3 w-3" />
+                  </button>
+                </div>
 
-                  <div className="rounded-xl border border-slate-800/90 bg-[#0F1622] p-5 flex flex-col justify-between">
-                    <div>
-                      <div className="flex items-center gap-2 text-xs font-medium text-emerald-300">
-                        <Receipt className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Invisible Carbon Receipt</span>
-                      </div>
-                      <h2 className="mt-2 font-mono text-2xl font-semibold text-white tabular-nums">
-                        {receiptSummary.totalAvoidedKg} <span className="text-xs font-normal text-slate-400">kg CO2e avoided</span>
-                      </h2>
-                      <p className="mt-1 text-xs text-slate-400">
-                        Sustainability Score {receiptSummary.sustainabilityScore} / 100 · {activities.length} items tracked today
-                      </p>
+                <div className="rounded-xl border border-slate-800/90 bg-[#0F1622] p-5 flex flex-col justify-between">
+                  <div>
+                    <div className="flex items-center gap-2 text-xs font-medium text-emerald-300">
+                      <Receipt className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Invisible Carbon Receipt</span>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setReceiptOpen(true)}
-                      className="mt-4 inline-flex items-center gap-1 text-xs font-medium text-emerald-300 hover:text-emerald-200 cursor-pointer"
-                    >
-                      Inspect Daily Receipt <ArrowRight className="h-3 w-3" />
-                    </button>
+                    <h2 className="mt-2 font-mono text-2xl font-semibold text-white tabular-nums">
+                      {receiptSummary.totalAvoidedKg} <span className="text-xs font-normal text-slate-400">kg CO2e avoided</span>
+                    </h2>
+                    <p className="mt-1 text-xs text-slate-400">
+                      Sustainability Score {receiptSummary.sustainabilityScore} / 100 · {activities.length} items tracked today
+                    </p>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => setReceiptOpen(true)}
+                    className="mt-4 inline-flex items-center gap-1 text-xs font-medium text-emerald-300 hover:text-emerald-200 cursor-pointer"
+                  >
+                    Inspect Daily Receipt <ArrowRight className="h-3 w-3" />
+                  </button>
+                </div>
 
-                  <div className="rounded-xl border border-slate-800/90 bg-[#0F1622] p-5 flex flex-col justify-between">
-                    <div>
-                      <div className="flex items-center gap-2 text-xs font-medium text-slate-300">
-                        <Users className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
-                        <span>Neighborhood Pulse</span>
-                      </div>
-                      <h2 className="mt-2 font-display text-base font-semibold text-white">
-                        {reports.length} Citizen Reports · {campaigns.length} Drives
-                      </h2>
-                      <p className="mt-1 text-xs text-slate-400 line-clamp-2">
-                        {reports[0]
-                          ? `Latest: ${reports[0].category} near ${reports[0].neighborhood}`
-                          : 'Share local dust, smoke, or clean-corridor observations.'}
-                      </p>
+                <div className="rounded-xl border border-slate-800/90 bg-[#0F1622] p-5 flex flex-col justify-between">
+                  <div>
+                    <div className="flex items-center gap-2 text-xs font-medium text-slate-300">
+                      <Users className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
+                      <span>Neighborhood Pulse</span>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('community')}
-                      className="mt-4 inline-flex items-center gap-1 text-xs font-medium text-cyan-300 hover:text-cyan-200 cursor-pointer"
-                    >
-                      Open Community Network <ArrowRight className="h-3 w-3" />
-                    </button>
+                    <h2 className="mt-2 font-display text-base font-semibold text-white">
+                      {reports.length} Citizen Reports · {campaigns.length} Drives
+                    </h2>
+                    <p className="mt-1 text-xs text-slate-400 line-clamp-2">
+                      {reports[0]
+                        ? `Latest: ${reports[0].category} near ${reports[0].neighborhood}`
+                        : 'Share local dust, smoke, or clean-corridor observations.'}
+                    </p>
                   </div>
-                </section>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('community')}
+                    className="mt-4 inline-flex items-center gap-1 text-xs font-medium text-cyan-300 hover:text-cyan-200 cursor-pointer"
+                  >
+                    Open Community Network <ArrowRight className="h-3 w-3" />
+                  </button>
+                </div>
+              </section>
 
-                <AtmosphericMap snapshot={snapshot} reports={reports} />
-                <PollutantTelemetryGrid snapshot={snapshot} />
-              </>
-            )}
-          </>
-        )}
+              <AtmosphericMap snapshot={snapshot} reports={reports} />
+              <PollutantTelemetryGrid snapshot={snapshot} />
+            </>
+          )}
+        </div>
 
         <Suspense
           fallback={

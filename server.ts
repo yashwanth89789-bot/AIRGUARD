@@ -71,12 +71,18 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): voi
 
 function formatGeminiError(err: unknown): { status: number; message: string } {
   const raw = err instanceof Error ? err.message : 'AI service error';
+  const errName = err instanceof Error ? err.name : '';
   const statusCode = (err as Error & { statusCode?: number })?.statusCode;
   if (statusCode === 503 || raw.includes('GEMINI_API_KEY')) {
     return { status: 503, message: 'Gemini API key is not configured in Settings > Secrets.' };
   }
   if (raw.includes('429') || raw.includes('RESOURCE_EXHAUSTED')) {
-    return { status: 429, message: 'AI rate limit reached. Please retry in a moment.' };
+    const retryMatch = raw.match(/retry in ([0-9.]+s)/i);
+    const retryHint = retryMatch ? ` Retry in ~${retryMatch[1]}.` : '';
+    return {
+      status: 429,
+      message: `Gemini API quota limit reached on the active key.${retryHint} Select a billing-enabled API key in Settings > Secrets to increase quota.`,
+    };
   }
   if (raw.includes('503') || raw.includes('UNAVAILABLE') || raw.includes('high demand')) {
     return { status: 503, message: 'AI service is temporarily experiencing high demand. Please retry shortly.' };
@@ -84,7 +90,14 @@ function formatGeminiError(err: unknown): { status: number; message: string } {
   if (raw.includes('403') || raw.includes('PERMISSION_DENIED') || raw.includes('API_KEY_INVALID')) {
     return { status: 403, message: 'Gemini API key was rejected. Check Settings > Secrets.' };
   }
-  if (raw.includes('timeout') || raw.includes('Timeout') || raw.includes('AbortError') || raw.includes('aborted')) {
+  if (
+    errName === 'AbortError' ||
+    raw.includes('timeout') ||
+    raw.includes('Timeout') ||
+    raw.includes('timed out') ||
+    raw.includes('DEADLINE_EXCEEDED') ||
+    raw.includes('aborted')
+  ) {
     return { status: 504, message: 'AI service timed out waiting for a response. Please retry.' };
   }
   return { status: 502, message: 'Unable to reach AI service right now. Please try again.' };
@@ -129,6 +142,11 @@ async function startServer() {
       res.json(cached.data);
       return;
     }
+    const disabledCache = aqConditionsCache.get('__SERVICE_DISABLED__');
+    if (disabledCache && disabledCache.expiresAt > Date.now()) {
+      res.json(disabledCache.data);
+      return;
+    }
 
     try {
       const aqRes = await fetch(
@@ -169,10 +187,17 @@ async function startServer() {
           res.status(429).json({ available: false, quotaExceeded: true, error: 'RESOURCE_EXHAUSTED' });
           return;
         }
-        res.json({
+        const unavailableSummary: GoogleAirQualitySummary = {
           available: false,
           reason: `Air Quality API returned HTTP ${aqRes.status}`,
-        } satisfies GoogleAirQualitySummary);
+        };
+        if (aqRes.status === 403) {
+          aqConditionsCache.set('__SERVICE_DISABLED__', {
+            expiresAt: Date.now() + 30 * 60 * 1000,
+            data: unavailableSummary,
+          });
+        }
+        res.json(unavailableSummary);
         return;
       }
 
@@ -482,14 +507,14 @@ async function startServer() {
   // GenAI Endpoints (Server-Side @google/genai)
   app.post('/api/ai/briefing', async (req, res) => {
     try {
-      const { cityId, lat, lng, customName } = req.body ?? {};
+      const { cityId, lat, lng, customName, force } = req.body ?? {};
       const snapshot = await getCityEnvironmentalSnapshot({
         cityId: typeof cityId === 'string' ? cityId : 'hyderabad',
         lat: Number.isFinite(Number(lat)) ? Number(lat) : undefined,
         lng: Number.isFinite(Number(lng)) ? Number(lng) : undefined,
         customName: typeof customName === 'string' ? customName : undefined,
       });
-      const briefing = await generateCityVoiceBriefing(snapshot);
+      const briefing = await generateCityVoiceBriefing(snapshot, Boolean(force));
       res.json(briefing);
     } catch (err) {
       const { status, message } = formatGeminiError(err);
