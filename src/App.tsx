@@ -23,6 +23,12 @@ import {
   calculateCarbonReceipt,
   evaluateVentilationSafety,
 } from './utils/environmentalMath';
+import {
+  SEEDED_ACTIVITIES,
+  SEEDED_FAMILY_MEMBERS,
+  fetchDirectOpenMeteoSnapshot,
+  getSeededCommunityForCity,
+} from './utils/staticFallback';
 
 const AIChatDrawer = lazy(() =>
   import('./components/AIChatDrawer').then((m) => ({ default: m.AIChatDrawer }))
@@ -107,20 +113,21 @@ export default function App() {
     () => readCachedItem<WorkspaceCache>('airguard_workspace_v1_hyderabad', WORKSPACE_TTL_MS),
     []
   );
+  const initialCommunity = useMemo(() => getSeededCommunityForCity('hyderabad'), []);
   const [familyMembers, setFamilyMembers] = useState<FamilyMemberProfile[]>(
-    () => initialWorkspace?.familyMembers ?? []
+    () => initialWorkspace?.familyMembers ?? SEEDED_FAMILY_MEMBERS
   );
   const [activities, setActivities] = useState<TrackedActivity[]>(
-    () => initialWorkspace?.activities ?? []
+    () => initialWorkspace?.activities ?? SEEDED_ACTIVITIES
   );
   const [adoptedIds, setAdoptedIds] = useState<string[]>(
-    () => initialWorkspace?.adoptedIds ?? []
+    () => initialWorkspace?.adoptedIds ?? ['rec-commute-metro']
   );
   const [reports, setReports] = useState<CommunityReport[]>(
-    () => initialWorkspace?.reports ?? []
+    () => initialWorkspace?.reports ?? initialCommunity.reports
   );
   const [campaigns, setCampaigns] = useState<CleanupCampaign[]>(
-    () => initialWorkspace?.campaigns ?? []
+    () => initialWorkspace?.campaigns ?? initialCommunity.campaigns
   );
 
   const [chatOpen, setChatOpen] = useState(false);
@@ -159,6 +166,23 @@ export default function App() {
         if (!geo) {
           writeCachedItem(`airguard_snapshot_v1_${cityId}`, data);
         }
+        return;
+      }
+      // Static preview fallback: Open-Meteo supports direct browser CORS fetches
+      const directData = await fetchDirectOpenMeteoSnapshot(cityId, geo);
+      setSnapshot(directData);
+      if (!geo) {
+        writeCachedItem(`airguard_snapshot_v1_${cityId}`, directData);
+      }
+    } catch {
+      try {
+        const directData = await fetchDirectOpenMeteoSnapshot(cityId, geo);
+        setSnapshot(directData);
+        if (!geo) {
+          writeCachedItem(`airguard_snapshot_v1_${cityId}`, directData);
+        }
+      } catch {
+        // Keep current baseline or cached snapshot
       }
     } finally {
       setIsRefreshing(false);
@@ -190,7 +214,7 @@ export default function App() {
           geo
             ? { lat: geo.lat, lng: geo.lng, customName: geo.label, force }
             : { cityId, force },
-          { timeoutMs: 25000, retries: 0 }
+          { timeoutMs: 25000, retries: 1 }
         );
         if (!result.ok || !result.data) {
           setBriefingError(result.error || 'AI briefing unavailable.');
@@ -211,37 +235,68 @@ export default function App() {
     const headers: Record<string, string> = {};
     if (token) headers.Authorization = `Bearer ${token}`;
 
-    const [famRes, recRes, comRes] = await Promise.all([
-      fetch('/api/family', { headers }),
-      fetch('/api/receipt', { headers }),
-      fetch(`/api/community?cityId=${encodeURIComponent(cityId)}`, { headers }),
-    ]);
-
+    const seededCommunity = getSeededCommunityForCity(cityId);
     const nextCache: WorkspaceCache = {};
-    if (famRes.ok) {
-      const fData = await famRes.json();
-      const members = fData.members ?? [];
-      setFamilyMembers(members);
-      nextCache.familyMembers = members;
+
+    try {
+      const [famRes, recRes, comRes] = await Promise.all([
+        fetch('/api/family', { headers }),
+        fetch('/api/receipt', { headers }),
+        fetch(`/api/community?cityId=${encodeURIComponent(cityId)}`, { headers }),
+      ]);
+
+      if (famRes.ok) {
+        const fData = await famRes.json();
+        const members = fData.members ?? SEEDED_FAMILY_MEMBERS;
+        setFamilyMembers(members);
+        nextCache.familyMembers = members;
+      } else {
+        setFamilyMembers(SEEDED_FAMILY_MEMBERS);
+        nextCache.familyMembers = SEEDED_FAMILY_MEMBERS;
+      }
+
+      if (recRes.ok) {
+        const rData = await recRes.json();
+        const nextActivities = rData.activities ?? SEEDED_ACTIVITIES;
+        const nextAdopted = rData.adoptedIds ?? ['rec-commute-metro'];
+        setActivities(nextActivities);
+        setAdoptedIds(nextAdopted);
+        nextCache.activities = nextActivities;
+        nextCache.adoptedIds = nextAdopted;
+      } else {
+        setActivities(SEEDED_ACTIVITIES);
+        setAdoptedIds(['rec-commute-metro']);
+        nextCache.activities = SEEDED_ACTIVITIES;
+        nextCache.adoptedIds = ['rec-commute-metro'];
+      }
+
+      if (comRes.ok) {
+        const cData = await comRes.json();
+        const nextReports = cData.reports ?? seededCommunity.reports;
+        const nextCampaigns = cData.campaigns ?? seededCommunity.campaigns;
+        setReports(nextReports);
+        setCampaigns(nextCampaigns);
+        nextCache.reports = nextReports;
+        nextCache.campaigns = nextCampaigns;
+      } else {
+        setReports(seededCommunity.reports);
+        setCampaigns(seededCommunity.campaigns);
+        nextCache.reports = seededCommunity.reports;
+        nextCache.campaigns = seededCommunity.campaigns;
+      }
+    } catch {
+      setFamilyMembers(SEEDED_FAMILY_MEMBERS);
+      setActivities(SEEDED_ACTIVITIES);
+      setAdoptedIds(['rec-commute-metro']);
+      setReports(seededCommunity.reports);
+      setCampaigns(seededCommunity.campaigns);
+      nextCache.familyMembers = SEEDED_FAMILY_MEMBERS;
+      nextCache.activities = SEEDED_ACTIVITIES;
+      nextCache.adoptedIds = ['rec-commute-metro'];
+      nextCache.reports = seededCommunity.reports;
+      nextCache.campaigns = seededCommunity.campaigns;
     }
-    if (recRes.ok) {
-      const rData = await recRes.json();
-      const nextActivities = rData.activities ?? [];
-      const nextAdopted = rData.adoptedIds ?? [];
-      setActivities(nextActivities);
-      setAdoptedIds(nextAdopted);
-      nextCache.activities = nextActivities;
-      nextCache.adoptedIds = nextAdopted;
-    }
-    if (comRes.ok) {
-      const cData = await comRes.json();
-      const nextReports = cData.reports ?? [];
-      const nextCampaigns = cData.campaigns ?? [];
-      setReports(nextReports);
-      setCampaigns(nextCampaigns);
-      nextCache.reports = nextReports;
-      nextCache.campaigns = nextCampaigns;
-    }
+
     if (!token) {
       writeCachedItem(`airguard_workspace_v1_${cityId}`, nextCache);
     }

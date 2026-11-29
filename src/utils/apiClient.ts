@@ -88,7 +88,7 @@ export async function postJsonWithRetry<T>(
   }
 ): Promise<ApiResult<T>> {
   const timeoutMs = options?.timeoutMs ?? 25000;
-  const maxAttempts = 1 + (options?.retries ?? 1);
+  const maxAttempts = 1 + Math.max(2, options?.retries ?? 2);
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const controller = new AbortController();
@@ -97,6 +97,7 @@ export async function postJsonWithRetry<T>(
     try {
       const res = await fetch(url, {
         method: 'POST',
+        credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
           ...(options?.headers ?? {}),
@@ -110,7 +111,7 @@ export async function postJsonWithRetry<T>(
 
       const isTransientStatus = res.status === 502 || res.status === 503 || res.status === 504;
       if (!result.ok && isTransientStatus && attempt + 1 < maxAttempts) {
-        await new Promise((r) => setTimeout(r, 450));
+        await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
         continue;
       }
 
@@ -118,7 +119,7 @@ export async function postJsonWithRetry<T>(
     } catch (err) {
       const isAbort = err instanceof Error && err.name === 'AbortError';
       if (attempt + 1 < maxAttempts && !isAbort) {
-        await new Promise((r) => setTimeout(r, 450));
+        await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
         continue;
       }
       return {

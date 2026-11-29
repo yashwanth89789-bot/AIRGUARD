@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseResponseBody } from './apiClient';
+import { parseResponseBody, postJsonWithRetry } from './apiClient';
 
 test('parseResponseBody parses successful JSON payloads', () => {
   const result = parseResponseBody<{ reply: string }>(200, true, '{"reply":"Stay indoors."}');
@@ -36,4 +36,28 @@ test('parseResponseBody reports clear backend error on HTML 404', () => {
   assert.equal(notFoundRes.ok, false);
   assert.equal(notFoundRes.status, 404);
   assert.match(notFoundRes.error || '', /HTTP 404/);
+});
+
+test('postJsonWithRetry recovers after transient network failure', async () => {
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = (async () => {
+    calls += 1;
+    if (calls === 1) {
+      throw new TypeError('Failed to fetch');
+    }
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    const result = await postJsonWithRetry<{ ok: boolean }>('/api/ai/test', { a: 1 }, { retries: 1 });
+    assert.equal(calls, 2);
+    assert.equal(result.ok, true);
+    assert.equal(result.data?.ok, true);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
